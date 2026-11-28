@@ -22,7 +22,7 @@ describe('clinic settings and profile', () => {
   })
   it('profile is owner-only with its own revision', async () => {
     expect((await h.call('dentA', 'PUT', '/v1/clinic/profile', { expectedVersion: 0, profile: { state: 'draft' } })).status).toBe(403)
-    expect((await h.call('ownerA', 'PUT', '/v1/clinic/profile', { expectedVersion: 0, profile: { state: 'published', displayName: 'Cabinet A', slug: 'cabinet-a', lat: 33.5, lng: -7.6, services: ['x'] } })).status).toBe(200)
+    expect((await h.call('ownerA', 'PUT', '/v1/clinic/profile', { expectedVersion: 0, profile: { state: 'draft', displayName: 'Cabinet A', slug: 'cabinet-a', lat: 33.5, lng: -7.6, description: 'x' } })).status).toBe(200)
     expect((await h.call('ownerA', 'PUT', '/v1/clinic/profile', { expectedVersion: 0, profile: { state: 'draft' } })).status).toBe(409)
     expect((await h.call('ownerA', 'PUT', '/v1/clinic/profile', { expectedVersion: 1, profile: { state: 'draft', slug: 'Bad Slug' } })).status).toBe(400)
     expect((await h.call('ownerA', 'PUT', '/v1/clinic/profile', { expectedVersion: 1, profile: { state: 'draft', lat: 999 } })).status).toBe(400)

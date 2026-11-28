@@ -12,10 +12,17 @@ afterAll(async () => { await h.drop() })
 const admin = (method: string, path: string, body?: unknown, token: string | null = TOKEN, e: object = env) =>
   h.app.request('/v1/admin' + path, { method, headers: { ...H, ...(token ? { 'x-dontalist-admin': token } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) }, e)
 const pub = (q = '') => h.app.request('/v1/public/clinics' + q, {}, env)
-const clinicBody = (o: Record<string, unknown> = {}, profile: Record<string, unknown> = {}, sub = { startsOn: '2026-11-01', endsOn: '2027-10-31' }) => ({
-  clinicName: 'Cabinet Atlas SARL', owner: { name: 'Dr Atlas', email: 'atlas@example.test' }, address: '12 Rue Atlas, Rabat', phone: '+212600000000', subscription: sub,
-  profile: { state: 'published', displayName: 'Cabinet Atlas', city: 'Rabat', country: 'Maroc', countryCode: 'MA', slug: 'atlas', intro: 'Soins dentaires', ...profile }, ...o,
+const clinicBody = (o: Record<string, unknown> = {}, sub = { startsOn: '2026-11-01', endsOn: '2027-10-31' }) => ({
+  clinicName: 'Cabinet Atlas SARL', owner: { name: 'Dr Atlas', email: 'atlas@example.test' }, subscription: sub, ...o,
 })
+const full = (o: Record<string, unknown> = {}) => ({ state: 'published', displayName: 'Cabinet Atlas', intro: 'Soins dentaires', description: 'Cabinet dentaire familial au centre de Rabat, soins complets pour adultes et enfants.', address: '12 Rue Atlas, Rabat', phone: '+212600000000', city: 'Rabat', country: 'Maroc', countryCode: 'MA', slug: 'atlas', ...o })
+const SEL = { specialties: ['general_dentistry'], languages: ['fr'], services: [{ id: 'dental_cleaning', visible: true }] }
+const save = async (id: string, profile: object, selections?: object) => { const d = await h.json(await admin('GET', '/clinics/' + id)); return admin('PUT', '/clinics/' + id, { expectedVersion: d.version, profile, selections }) }
+/** Minimal creation, then a complete published profile: the two steps the operator console takes. */
+const mk = async (name: string, email: string, profile: object, sub?: { startsOn: string; endsOn: string }) => {
+  const r = await admin('POST', '/clinics', clinicBody({ clinicName: name, owner: { name: 'O', email } }, sub)); expect(r.status).toBe(201)
+  const id = (await h.json(r)).clinicId; expect((await save(id, profile, SEL)).status).toBe(200); return id as string
+}
 
 describe('operator console access', () => {
   it('does not exist without a configured token, and refuses a wrong or missing one', async () => {
@@ -28,51 +35,72 @@ describe('operator console access', () => {
   })
 })
 
-describe('creating a clinic with profile and subscription', () => {
+describe('creating a clinic, then completing its profile', () => {
   let id = '', pw = ''
   it('validates input', async () => {
     expect((await admin('POST', '/clinics', { ...clinicBody(), hacker: 1 })).status).toBe(400)
+    expect((await admin('POST', '/clinics', { ...clinicBody(), profile: full() })).status).toBe(400) // the profile is completed later, not at creation
     expect((await admin('POST', '/clinics', clinicBody({ owner: { name: 'X', email: 'not-an-email' } }))).status).toBe(400)
-    expect((await admin('POST', '/clinics', clinicBody({}, {}, { startsOn: '2027-01-01', endsOn: '2026-01-01' }))).status).toBe(400)
-    expect((await admin('POST', '/clinics', clinicBody({}, { slug: 'Bad Slug' }))).status).toBe(400)
-    expect((await admin('POST', '/clinics', clinicBody({}, { city: undefined }))).status).toBe(400) // published needs a city
+    expect((await admin('POST', '/clinics', clinicBody({}, { startsOn: '2027-01-01', endsOn: '2026-01-01' }))).status).toBe(400)
     expect((await admin('POST', '/clinics', clinicBody({ subscription: undefined }))).status).toBe(400)
     expect((await h.json(await h.call('ownerA', 'GET', '/v1/clinic'))).name).toBe('A') // nothing was created by the failures
   })
-  it('creates clinic, owner, profile and subscription together; the owner can sign in', async () => {
+  it('creates clinic, owner, an empty draft profile and the subscription together; the owner can sign in', async () => {
     const r = await admin('POST', '/clinics', clinicBody()); expect(r.status).toBe(201)
     const j = await h.json(r); id = j.clinicId; pw = j.temporaryPassword; expect(pw.length).toBeGreaterThanOrEqual(15); expect(j.ownerEmail).toBe('atlas@example.test')
     const login = await h.app.request('/v1/auth/login', { method: 'POST', headers: H, body: JSON.stringify({ email: 'atlas@example.test', password: pw }) }, env)
     expect(login.status).toBe(200)
-    const d = await h.json(await admin('GET', '/clinics/' + id)); expect(d.version).toBe(1); expect(d.profile.slug).toBe('atlas'); expect(d.subscriptions).toEqual([{ id: expect.any(String), startsOn: '2026-11-01', endsOn: '2027-10-31', note: null }])
+    const d = await h.json(await admin('GET', '/clinics/' + id)); expect(d.version).toBe(1); expect(d.profile.state).toBe('draft'); expect(d.completeness.publishBlockers).toContain('slug')
+    expect(d.subscriptions).toEqual([{ id: expect.any(String), startsOn: '2026-11-01', endsOn: '2027-10-31', note: null }])
+    expect((await pub('?q=atlas')).status).toBe(200); expect((await h.json(await pub('?q=atlas'))).total).toBe(0) // subscribed but still a draft: not listed
+  })
+  it('saves an incomplete draft, but refuses to publish until the required parts exist', async () => {
+    expect((await save(id, { state: 'draft', displayName: 'Cabinet Atlas' })).status).toBe(200)
+    const r = await save(id, full({ phone: undefined, whatsapp: undefined })); expect(r.status).toBe(422)
+    const e = (await h.json(r)).error; expect(e.code).toBe('incomplete'); expect(e.message).toContain('contact'); expect(e.message).toContain('specialties') // no catalog choice yet
+    expect((await save(id, full({ slug: 'Bad Slug' }), SEL)).status).toBe(400)
+    expect((await save(id, full({ openingHours: { mon: [{ open: '18:00', close: '09:00' }] } }), SEL)).status).toBe(400)
+    expect((await save(id, full({ otherLinks: [{ label: 'x', url: 'javascript:alert(1)' }] }), SEL)).status).toBe(400)
+    expect((await save(id, full({ specialties: ['x'] }), SEL)).status).toBe(400) // free-text lists no longer exist
+    expect((await save(id, full(), { ...SEL, specialties: ['not_in_catalog'] })).status).toBe(400)
+    expect((await save(id, full(), { ...SEL, specialties: ['dental_cleaning'] })).status).toBe(400) // wrong kind
+    expect((await save(id, full(), SEL)).status).toBe(200)
+    expect((await h.json(await pub('?q=atlas'))).total).toBe(1)
   })
   it('refuses a duplicate owner email and a duplicate public address', async () => {
-    expect((await admin('POST', '/clinics', clinicBody({ clinicName: 'Other' }, { slug: 'other' }))).status).toBe(409) // same email
-    const r = await admin('POST', '/clinics', clinicBody({ owner: { name: 'Z', email: 'z@example.test' } })); expect(r.status).toBe(409); expect((await h.json(r)).error.code).toBe('slug_taken')
-    expect((await admin('POST', '/clinics', clinicBody({ owner: { name: 'Z', email: 'z@example.test' } }, { slug: 'atlas', city: 'Casablanca' }))).status).toBe(201) // same slug, other city: fine
+    expect((await admin('POST', '/clinics', clinicBody({ clinicName: 'Other' }))).status).toBe(409) // same email
+    const r = await admin('POST', '/clinics', clinicBody({ owner: { name: 'Z', email: 'z@example.test' } })); const z = (await h.json(r)).clinicId
+    const clash = await save(z, full(), SEL); expect(clash.status).toBe(409); expect((await h.json(clash)).error.code).toBe('slug_taken')
+    expect((await save(z, full({ city: 'Casablanca' }), SEL)).status).toBe(200) // same slug, other city: fine
+  })
+  it('keeps the old address as a redirect when the slug changes, and stamps the publish time on the server', async () => {
+    const d = await h.json(await admin('GET', '/clinics/' + id)); expect(d.profile.publishedAt).toBeTruthy()
+    expect((await save(id, { ...d.profile, slug: 'atlas-dental', publishedAt: '1999-01-01T00:00:00Z' })).status).toBe(200)
+    const n = await h.json(await admin('GET', '/clinics/' + id)); expect(n.profile.previousSlugs).toEqual(['atlas']); expect(n.profile.publishedAt).toBe(d.profile.publishedAt)
+    expect((await save(id, { ...n.profile, slug: 'atlas' })).status).toBe(200) // taking the old one back keeps the one it replaced
+    expect((await h.json(await admin('GET', '/clinics/' + id))).profile.previousSlugs).toEqual(['atlas-dental'])
   })
   it('the clinic edits its own public profile; the listing follows; the clinic cannot touch its subscription', async () => {
     const login = await h.app.request('/v1/auth/login', { method: 'POST', headers: H, body: JSON.stringify({ email: 'atlas@example.test', password: pw }) }, env)
     const cookie = login.headers.get('set-cookie')!.split(';')[0], own = (m: string, p: string, b?: unknown) => h.app.request(p, { method: m, headers: { ...H, cookie }, body: b === undefined ? undefined : JSON.stringify(b) }, env)
-    const g = await h.json(await own('GET', '/v1/clinic/profile')); expect(g.version).toBe(1)
-    expect((await own('PUT', '/v1/clinic/profile', { expectedVersion: 1, profile: { ...g.profile, intro: 'Nouvelle présentation' } })).status).toBe(200)
+    const g = await h.json(await own('GET', '/v1/clinic/profile')); expect(g.selections.specialties).toEqual(['general_dentistry']); expect(g.completeness.publishBlockers).toEqual([])
+    expect((await own('PUT', '/v1/clinic/profile', { expectedVersion: g.version, profile: { ...g.profile, intro: 'Nouvelle présentation' } })).status).toBe(200)
     const list = await h.json(await pub('?q=atlas')); expect(list.items.find((i: any) => i.name === 'Cabinet Atlas').intro).toBe('Nouvelle présentation')
     expect((await own('POST', `/v1/admin/clinics/${id}/subscriptions`, { startsOn: '2030-01-01', endsOn: '2030-12-31' })).status).toBe(401) // a clinic session is not the operator token
-    const clash = await own('PUT', '/v1/clinic/profile', { expectedVersion: 2, profile: { ...g.profile, city: 'Casablanca' } }); expect(clash.status).toBe(409) // would take the Casablanca "atlas" address
-    expect((await h.json(clash)).error.code).toBe('slug_taken')
+    const stale = await own('PUT', '/v1/clinic/profile', { expectedVersion: g.version, profile: g.profile }); expect(stale.status).toBe(409)
+    expect((await h.json(stale)).error.code).toBe('stale')
   })
   it('admin edits the profile with a version check (two writers: one wins)', async () => {
     const d = await h.json(await admin('GET', '/clinics/' + id))
-    const put = () => admin('PUT', '/clinics/' + id, { expectedVersion: d.version, profile: { ...d.profile, intro: 'Admin edit' }, address: '14 Rue Atlas, Rabat' })
+    const put = () => admin('PUT', '/clinics/' + id, { expectedVersion: d.version, profile: { ...d.profile, intro: 'Admin edit', address: '14 Rue Atlas, Rabat' } })
     const [a, b] = await Promise.all([put(), put()]); expect([a.status, b.status].sort()).toEqual([200, 409])
-    expect((await h.json(await admin('GET', '/clinics/' + id))).address).toBe('14 Rue Atlas, Rabat')
+    expect((await h.json(await admin('GET', '/clinics/' + id))).profile.address).toBe('14 Rue Atlas, Rabat')
   })
 })
 
 describe('subscription periods', () => {
   it('records periods, refuses overlaps, and the listing only shows clinics covered today', async () => {
-    const r = await admin('POST', '/clinics', clinicBody({ clinicName: 'Sub Clinic', owner: { name: 'S', email: 's@example.test' } }, { slug: 'sub-clinic', displayName: 'Sub Clinic' }, { startsOn: '2026-01-01', endsOn: '2026-06-30' }))
-    const id = (await h.json(r)).clinicId
+    const id = await mk('Sub Clinic', 's@example.test', full({ slug: 'sub-clinic', displayName: 'Sub Clinic' }), { startsOn: '2026-01-01', endsOn: '2026-06-30' })
     expect((await h.json(await pub('?q=sub clinic'))).total).toBe(0) // NOW is 2026-11-16: expired
     expect((await admin('POST', `/clinics/${id}/subscriptions`, { startsOn: '2026-06-30', endsOn: '2027-01-01' })).status).toBe(409) // overlaps on 30 June
     expect((await admin('POST', `/clinics/${id}/subscriptions`, { startsOn: '2026-07-01', endsOn: '2025-01-01' })).status).toBe(400)
@@ -84,8 +112,8 @@ describe('subscription periods', () => {
     expect((await admin('DELETE', `/clinics/${h.B.clinicId}/subscriptions/${crypto.randomUUID()}`)).status).toBe(404)
   })
   it('an upcoming period is not active yet', async () => {
-    const r = await admin('POST', '/clinics', clinicBody({ clinicName: 'Future', owner: { name: 'F', email: 'f@example.test' } }, { slug: 'future', displayName: 'Future' }, { startsOn: '2027-01-01', endsOn: '2027-12-31' }))
-    expect(r.status).toBe(201); expect((await h.json(await pub('?q=future'))).total).toBe(0)
+    await mk('Future', 'f@example.test', full({ slug: 'future', displayName: 'Future' }), { startsOn: '2027-01-01', endsOn: '2027-12-31' })
+    expect((await h.json(await pub('?q=future'))).total).toBe(0)
     expect((await h.json(await admin('GET', '/clinics?q=future'))).items[0].subscription).toBe('upcoming')
   })
 })
@@ -96,7 +124,7 @@ describe('public directory', () => {
     for (let i = 0; i < 30; i++) {
       const id = crypto.randomUUID(), city = i % 2 ? 'Fès' : 'Tanger', n = String(i).padStart(2, '0')
       await h.db.run('INSERT INTO clinic (id, name, created_at) VALUES ($1, $2, now())', [id, `Bulk ${n}`])
-      await h.db.run('INSERT INTO clinic_settings (clinic_id, profile, settings, updated_at) VALUES ($1, $2::jsonb, $3::jsonb, now())', [id, JSON.stringify({ state: i === 7 ? 'draft' : 'published', displayName: `Bulk ${n}`, city, country: 'Maroc', countryCode: 'MA', slug: `bulk-${n}`, website: i === 3 ? 'javascript:alert(1)' : 'https://example.test/' + n }), JSON.stringify({ address: `${n} Rue Bulk`, legalName: 'SECRET LEGAL', taxId: 'ICE-SECRET' })])
+      await h.db.run('INSERT INTO clinic_settings (clinic_id, profile, settings, updated_at) VALUES ($1, $2::jsonb, $3::jsonb, now())', [id, JSON.stringify({ state: i === 7 ? 'draft' : 'published', displayName: `Bulk ${n}`, address: `${n} Rue Bulk`, city, country: 'Maroc', countryCode: 'MA', slug: `bulk-${n}`, website: i === 3 ? 'javascript:alert(1)' : 'https://example.test/' + n }), JSON.stringify({ legalName: 'SECRET LEGAL', taxId: 'ICE-SECRET' })])
       await h.db.run("INSERT INTO clinic_subscription (id, clinic_id, starts_on, ends_on, created_at) VALUES ($1, $2, '2026-01-01', '2027-01-01', now())", [crypto.randomUUID(), id])
     }
   })
@@ -117,7 +145,7 @@ describe('public directory', () => {
   })
   it('does not list clinics that unpublish or clinics of another state', async () => {
     const d = await h.json(await admin('GET', '/clinics?q=atlas')); const atlas = d.items.find((i: any) => i.city === 'Rabat')
-    const full = await h.json(await admin('GET', '/clinics/' + atlas.id)); expect((await admin('PUT', '/clinics/' + atlas.id, { expectedVersion: full.version, profile: { ...full.profile, state: 'unpublished' } })).status).toBe(200)
+    const detail = await h.json(await admin('GET', '/clinics/' + atlas.id)); expect((await admin('PUT', '/clinics/' + atlas.id, { expectedVersion: detail.version, profile: { ...detail.profile, state: 'unpublished' } })).status).toBe(200)
     expect((await h.json(await pub('?q=cabinet atlas&city=rabat'))).total).toBe(0)
   })
   it('the admin list is bounded and shows subscription status', async () => {

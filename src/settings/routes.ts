@@ -1,3 +1,4 @@
+import { completeness, loadSelections, selectionsIn, writeProfile } from '../profile/bundle'
 import { Hono } from 'hono'
 import { ApiError, fail } from '../http/errors'
 import { authenticate, requires } from '../http/middleware'
@@ -11,16 +12,16 @@ import { DuplicateKeyError } from '../db/client'
 export const settingsRoutes = new Hono<AppEnv>()
 settingsRoutes.use('*', authenticate)
 settingsRoutes.onError((e, c) => { if (e instanceof ApiError) return fail(c, e); throw e })
-const bad = (m = 'Invalid request') => new ApiError(400, 'bad_request', m)
+export const bad = (m = 'Invalid request') => new ApiError(400, 'bad_request', m)
 const notFound = () => new ApiError(404, 'not_found', 'Not found')
 const body = async (c: { req: { json: () => Promise<unknown> } }) => { const b = await c.req.json().catch(() => null); if (!b || typeof b !== 'object' || Array.isArray(b)) throw bad(); return b as Record<string, unknown> }
-const isRec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
-const text = (v: unknown, max: number): string | undefined => { if (v === undefined || v === null || v === '') return undefined; if (typeof v !== 'string' || v.length > max) throw bad(); return v.trim() || undefined }
-const list = <T>(v: unknown, max: number, one: (x: unknown) => T): T[] | undefined => { if (v === undefined) return undefined; if (!Array.isArray(v) || v.length > max) throw bad(); return v.map(one) }
+export const isRec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+export const text = (v: unknown, max: number): string | undefined => { if (v === undefined || v === null || v === '') return undefined; if (typeof v !== 'string' || v.length > max) throw bad(); return v.trim() || undefined }
+export const list = <T>(v: unknown, max: number, one: (x: unknown) => T): T[] | undefined => { if (v === undefined) return undefined; if (!Array.isArray(v) || v.length > max) throw bad(); return v.map(one) }
 const imageUrl = (v: unknown, max: number) => { const s = text(v, max); if (s && !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(s)) throw bad('Images must be PNG, JPEG or WebP'); return s }
 const day = (v: unknown) => { if (typeof v !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(v) || Number.isNaN(Date.parse(v + 'T00:00:00Z'))) throw bad('Dates must be YYYY-MM-DD'); return v }
-const clean = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined))
-const noExtra = (b: Record<string, unknown>, keys: readonly string[]) => { for (const k of Object.keys(b)) if (!keys.includes(k)) throw bad(`Unknown field "${k}"`) }
+export const clean = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined))
+export const noExtra = (b: Record<string, unknown>, keys: readonly string[]) => { for (const k of Object.keys(b)) if (!keys.includes(k)) throw bad(`Unknown field "${k}"`) }
 
 const SETTINGS_KEYS = ['legalName', 'taxId', 'bank', 'invoiceNote', 'paymentDays', 'address', 'phone', 'email', 'website', 'countryCode', 'city', 'postalCode', 'hours', 'payerTypes', 'payers', 'customProviders', 'logo'] as const
 export function settingsIn(b: Record<string, unknown>) {
@@ -35,16 +36,36 @@ export function settingsIn(b: Record<string, unknown>) {
     customProviders: list(b.customProviders, 200, (x) => { if (!isRec(x)) throw bad(); noExtra(x, ['id', 'name', 'short', 'kind', 'aliases', 'custom']); return clean({ id: text(x.id, 60) ?? (() => { throw bad() })(), name: text(x.name, 120) ?? (() => { throw bad() })(), short: text(x.short, 30), kind: text(x.kind, 20) ?? 'other', custom: true, aliases: list(x.aliases, 10, (a) => text(a, 80) ?? '') }) }),
     logo: imageUrl(b.logo, 300_000) })
 }
-const PROFILE_KEYS = ['state', 'displayName', 'intro', 'description', 'cover', 'gallery', 'whatsapp', 'website', 'instagram', 'facebook', 'countryCode', 'country', 'region', 'city', 'lat', 'lng', 'placeId', 'slug', 'previousSlugs', 'languages', 'services', 'specialties', 'publishedAt'] as const
+const PROFILE_KEYS = ['state', 'displayName', 'intro', 'description', 'cover', 'gallery', 'address', 'phone', 'whatsapp', 'website', 'instagram', 'facebook', 'otherLinks', 'countryCode', 'country', 'region', 'city', 'lat', 'lng', 'placeId', 'slug', 'previousSlugs', 'dentist', 'openingHours', 'closures', 'publishedAt'] as const
+const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const
+const hhmm = (v: unknown) => { if (typeof v !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw bad('Times must be HH:MM'); return v }
+/** Per day: up to two intervals (a lunch break splits the day). A missing or empty day is a closed day. */
+function hoursIn(v: unknown) {
+  if (v === undefined) return undefined
+  if (!isRec(v)) throw bad('Invalid opening hours'); noExtra(v, DAYS)
+  return Object.fromEntries(DAYS.flatMap((d) => {
+    const x = v[d]; if (x === undefined) return []
+    if (!Array.isArray(x) || x.length > 2) throw bad('At most two intervals a day')
+    const iv = x.map((i) => { if (!isRec(i)) throw bad(); noExtra(i, ['open', 'close']); const open = hhmm(i.open), close = hhmm(i.close); if (close <= open) throw bad('Closing time must be after opening time'); return { open, close } })
+    if (iv.length === 2 && iv[1].open < iv[0].close) throw bad('Intervals must not overlap')
+    return iv.length ? [[d, iv]] : []
+  }))
+}
+const httpUrl = (v: unknown, max: number) => { const s = text(v, max); if (s && !/^https?:\/\/[^\s]+$/i.test(s)) throw bad('Links must start with http:// or https://'); return s }
 export function profileIn(b: Record<string, unknown>) {
   noExtra(b, PROFILE_KEYS)
   if (!['draft', 'published', 'unpublished', 'closed'].includes(String(b.state))) throw bad('Invalid state')
   const num = (v: unknown, lo: number, hi: number) => { if (v === undefined) return undefined; if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi) throw bad(); return v }
   const slug = text(b.slug, 80); if (slug && !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) throw bad('Invalid slug')
+  const cc = text(b.countryCode, 2); if (cc && !/^[A-Z]{2}$/.test(cc)) throw bad('countryCode must be ISO 3166-1 alpha-2')
   const strs = (v: unknown, n: number, m: number) => list(v, n, (x) => text(x, m) ?? (() => { throw bad() })())
+  const dentist = b.dentist === undefined ? undefined : (() => { if (!isRec(b.dentist)) throw bad(); noExtra(b.dentist, ['name', 'title', 'bio', 'qualifications']); return clean({ name: text(b.dentist.name, 120), title: text(b.dentist.title, 120), bio: text(b.dentist.bio, 2000), qualifications: strs(b.dentist.qualifications, 10, 160) }) })()
+  const links = list(b.otherLinks, 6, (x) => { if (!isRec(x)) throw bad(); noExtra(x, ['label', 'url']); return { label: text(x.label, 30) ?? (() => { throw bad('Each link needs a label') })(), url: httpUrl(x.url, 300) ?? (() => { throw bad('Each link needs an address') })() } })
+  const closures = list(b.closures, 40, (x) => { if (!isRec(x)) throw bad(); noExtra(x, ['from', 'to', 'reason']); const from = day(x.from), to = day(x.to); if (to < from) throw bad('A closure cannot end before it starts'); return clean({ from, to, reason: text(x.reason, 120) }) })
   return clean({ state: b.state, displayName: text(b.displayName, 120), intro: text(b.intro, 300), description: text(b.description, 4000), cover: imageUrl(b.cover, 400_000), gallery: list(b.gallery, 6, (x) => imageUrl(x, 400_000) ?? (() => { throw bad() })()),
-    whatsapp: text(b.whatsapp, 40), website: text(b.website, 200), instagram: text(b.instagram, 100), facebook: text(b.facebook, 100), countryCode: text(b.countryCode, 2), country: text(b.country, 64), region: text(b.region, 100), city: text(b.city, 100),
-    lat: num(b.lat, -90, 90), lng: num(b.lng, -180, 180), placeId: text(b.placeId, 200), slug, previousSlugs: strs(b.previousSlugs, 20, 80), languages: strs(b.languages, 10, 10), services: strs(b.services, 50, 100), specialties: strs(b.specialties, 30, 100), publishedAt: text(b.publishedAt, 40) })
+    address: text(b.address, 300), phone: text(b.phone, 40), whatsapp: text(b.whatsapp, 40), website: httpUrl(b.website, 200), instagram: httpUrl(b.instagram, 200), facebook: httpUrl(b.facebook, 200), otherLinks: links,
+    countryCode: cc, country: text(b.country, 64), region: text(b.region, 100), city: text(b.city, 100), lat: num(b.lat, -90, 90), lng: num(b.lng, -180, 180), placeId: text(b.placeId, 200), slug, previousSlugs: strs(b.previousSlugs, 20, 80),
+    dentist, openingHours: hoursIn(b.openingHours), closures, publishedAt: text(b.publishedAt, 40) })
 }
 const validZone = (z: string) => { try { new Intl.DateTimeFormat('en', { timeZone: z }); return true } catch { return false } }
 
@@ -70,20 +91,18 @@ settingsRoutes.put('/clinic', requires('settings.edit'), async (c) => {
 })
 // The public page content. Owner only (profile.*), with its own revision counter.
 settingsRoutes.get('/clinic/profile', async (c) => {
-  const [r] = await c.get('db').rows('SELECT profile, profile_version FROM clinic_settings WHERE clinic_id = $1', [c.get('principal').clinicId])
-  return c.json({ profile: r?.profile && Object.keys(r.profile).length ? r.profile : null, version: r?.profile_version ?? 0 })
+  const db = c.get('db'), id = c.get('principal').clinicId
+  const [r] = await db.rows('SELECT profile, profile_version FROM clinic_settings WHERE clinic_id = $1', [id]), sel = await loadSelections(db, id)
+  const profile = r?.profile && Object.keys(r.profile).length ? r.profile : null
+  return c.json({ profile, version: r?.profile_version ?? 0, selections: sel, completeness: completeness(profile as Record<string, unknown> | null, sel) })
 })
 settingsRoutes.put('/clinic/profile', requires('profile.edit'), async (c) => {
-  const p = c.get('principal'), b = await body(c); noExtra(b, ['expectedVersion', 'profile'])
+  const p = c.get('principal'), b = await body(c); noExtra(b, ['expectedVersion', 'profile', 'selections'])
   if (!Number.isInteger(b.expectedVersion) || (b.expectedVersion as number) < 0) throw bad('expectedVersion must be an integer')
-  if (!isRec(b.profile)) throw bad('profile is required'); const pr = profileIn(b.profile), now = toDb(c.get('now'))
-  const v = await c.get('db').tx(async (db) => {
-    await db.run('INSERT INTO clinic_settings (clinic_id, updated_at) VALUES ($1, $2) ON CONFLICT DO NOTHING', [p.clinicId, now])
-    const [r] = await db.rows<{ profile_version: number }>('SELECT profile_version FROM clinic_settings WHERE clinic_id = $1 FOR UPDATE', [p.clinicId])
-    if (r.profile_version !== b.expectedVersion) throw new ApiError(409, 'stale', 'The profile changed; reload and try again')
-    await db.run('UPDATE clinic_settings SET profile = $1::jsonb, profile_version = profile_version + 1, updated_at = $2 WHERE clinic_id = $3', [JSON.stringify(pr), now, p.clinicId])
-    return r.profile_version + 1
-  }).catch((e) => { throw e instanceof DuplicateKeyError ? new ApiError(409, 'slug_taken', 'Another clinic already uses this address') : e })
+  if (!isRec(b.profile)) throw bad('profile is required')
+  const pr = profileIn(b.profile), sel = b.selections === undefined ? undefined : selectionsIn(b.selections)
+  const v = await writeProfile(c.get('db'), p.clinicId, b.expectedVersion as number, pr, sel, c.get('now'))
+    .catch((e) => { throw e instanceof DuplicateKeyError ? new ApiError(409, 'slug_taken', 'Another clinic already uses this address') : e })
   return c.json({ version: v })
 })
 

@@ -155,3 +155,10 @@ Known limit: search with `LIKE '%x%'` across name, phone and number cannot use t
 - **Clinics edit their own public profile** with the existing `PUT /v1/clinic/profile` (owner role). A taken public address answers 409.
 - Tests: 219 pass on real PostgreSQL (the new file `tests/admin-public.pg.test.ts` has 12). The console UI was also driven in a browser against this API.
 - Not built: images in public profiles (the 64 KB body limit blocks data URLs; they belong on R2), a single-clinic public endpoint for the app's public clinic page, rate limiting on the operator token (use a long random token).
+
+## Status 2026-11-28 (profile builder backend, migration 0017 NOT yet applied to Neon)
+
+- `catalog_item` (specialty | service | language, stable ids, EN/FR/AR labels, `active`) and `clinic_catalog_item` (a clinic's choices; services carry description, optional price range, visibility). Clinics only reference ids; the operator manages the catalog (`/v1/admin/catalog`, no delete: disabling hides an option from new choices but keeps every existing selection).
+- Profile JSON now holds identity, location, contact, address/phone, dentist, per-day opening hours, slug; `specialties/services/languages` are no longer profile keys. One write path (`src/profile/bundle.ts: writeProfile`) for owner and operator: revision check, server-kept slug history and `publishedAt`, publish rules (description, location, address, contact, specialty, slug), catalog validation.
+- Public API: `/v1/public/clinics` (filters specialty/service/language), `/clinics/:country/:city/:slug?lang=` (or `{redirectTo}` for an old slug), `/catalog?lang=`, `/sitemap`. No ids, subscription or owner data.
+- Operator creation is minimal (clinic, owner, subscription); the profile is completed afterwards.

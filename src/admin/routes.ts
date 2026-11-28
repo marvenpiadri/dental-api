@@ -6,7 +6,8 @@ import { DuplicateKeyError, ExclusionError, type Db } from '../db/client'
 import { isUuid, newId, sha256Hex } from '../lib/ids'
 import { toDb } from '../lib/time'
 import { parseLimit } from '../lib/pagination'
-import { profileIn, settingsIn } from '../settings/routes'
+import { profileIn } from '../settings/routes'
+import { completeness, loadSelections, selectionsIn, writeProfile } from '../profile/bundle'
 import { createClinic } from './bootstrap'
 
 /**
@@ -36,13 +37,7 @@ function period(v: unknown) {
   if (endsOn < startsOn) throw bad('The end date must not be before the start date')
   return { startsOn, endsOn, note: str(v.note, 500) }
 }
-const profile = (v: unknown) => {
-  if (!isRec(v)) throw bad('profile is required')
-  const p = profileIn(v)
-  if (p.state === 'published' && !(p.slug && p.city && (p.countryCode || p.country))) throw bad('A published profile needs a country, a city and a web address (slug)')
-  return p
-}
-const extras = (b: Record<string, unknown>) => settingsIn({ address: b.address, phone: b.phone }) // the public address and phone live in the settings document
+const profile = (v: unknown) => { if (!isRec(v)) throw bad('profile is required'); return profileIn(v) }
 const audit = (q: Db, clinicId: string, action: string, detail: object, now: Date) =>
   q.run('INSERT INTO audit_event (id, clinic_id, action, target_type, detail, created_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6)', [newId(), clinicId, action, 'clinic', JSON.stringify({ by: 'operator', ...detail }), now])
 const taken = (q: Db, p: Record<string, unknown>, except?: string) =>
@@ -51,15 +46,14 @@ const temporaryPassword = () => Array.from(crypto.getRandomValues(new Uint8Array
 const statusOf = (s: string | null, e: string | null, today: string) => (!s || !e ? 'none' : s > today ? 'upcoming' : e < today ? 'expired' : 'active')
 
 adminRoutes.post('/clinics', async (c) => {
-  const b = await body(c); noExtra(b, ['clinicName', 'timezone', 'owner', 'profile', 'address', 'phone', 'subscription'])
+  const b = await body(c); noExtra(b, ['clinicName', 'timezone', 'owner', 'subscription'])
   if (!isRec(b.owner)) throw bad('owner is required'); noExtra(b.owner, ['name', 'email'])
   const clinicName = str(b.clinicName, 200, true)!, ownerName = str(b.owner.name, 200, true)!, ownerEmail = str(b.owner.email, 254, true)!, tz = str(b.timezone, 64)
   if (tz) { try { new Intl.DateTimeFormat('en', { timeZone: tz }) } catch { throw bad('Unknown timezone') } }
-  const p = profile(b.profile), s = extras(b), sub = period(b.subscription), now = c.get('now'), db = c.get('db'), pw = temporaryPassword()
-  if (p.slug && await taken(db, p)) throw new ApiError(409, 'slug_taken', 'Another clinic already uses this address')
+  const sub = period(b.subscription), now = c.get('now'), db = c.get('db'), pw = temporaryPassword()
   try {
     const r = await createClinic(db, c.get('passwords'), { clinicName, ownerEmail, ownerName, password: pw, timezone: tz }, now, async (q, clinicId) => {
-      await q.run('INSERT INTO clinic_settings (clinic_id, settings, settings_version, profile, profile_version, updated_at) VALUES ($1, $2::jsonb, 1, $3::jsonb, 1, $4)', [clinicId, JSON.stringify(s), JSON.stringify(p), toDb(now)])
+      await q.run(`INSERT INTO clinic_settings (clinic_id, settings, settings_version, profile, profile_version, updated_at) VALUES ($1, '{}'::jsonb, 1, $2::jsonb, 1, $3)`, [clinicId, JSON.stringify({ state: 'draft' }), toDb(now)])
       await q.run('INSERT INTO clinic_subscription (id, clinic_id, starts_on, ends_on, note, created_at) VALUES ($1, $2, $3, $4, $5, $6)', [newId(), clinicId, sub.startsOn, sub.endsOn, sub.note ?? null, toDb(now)])
       await audit(q, clinicId, 'admin.clinic.created', { startsOn: sub.startsOn, endsOn: sub.endsOn }, toDb(now))
     })
@@ -90,29 +84,24 @@ adminRoutes.get('/clinics', async (c) => {
 
 adminRoutes.get('/clinics/:id', async (c) => {
   const id = c.req.param('id'); if (!isUuid(id)) throw new ApiError(404, 'not_found', 'Not found')
-  const db = c.get('db'), [r] = await db.rows<Record<string, unknown>>(`SELECT c.id, c.name, c.timezone, s.profile, s.profile_version, s.settings ->> 'address' AS address, s.settings ->> 'phone' AS phone,
+  const db = c.get('db'), [r] = await db.rows<Record<string, unknown>>(`SELECT c.id, c.name, c.timezone, s.profile, s.profile_version,
       (SELECT email_norm FROM staff WHERE clinic_id = c.id AND role = 'owner' ORDER BY created_at, id LIMIT 1) AS owner_email
     FROM clinic c LEFT JOIN clinic_settings s ON s.clinic_id = c.id WHERE c.id = $1`, [id])
   if (!r) throw new ApiError(404, 'not_found', 'Not found')
   const subs = await db.rows('SELECT id, starts_on AS "startsOn", ends_on AS "endsOn", note FROM clinic_subscription WHERE clinic_id = $1 ORDER BY starts_on DESC LIMIT 50', [id])
-  return c.json({ id: r.id, name: r.name, timezone: r.timezone, ownerEmail: r.owner_email, address: r.address, phone: r.phone, profile: r.profile && Object.keys(r.profile as object).length ? r.profile : null, version: r.profile_version ?? 0, subscriptions: subs })
+  const profile = r.profile && Object.keys(r.profile as object).length ? r.profile as Record<string, unknown> : null, sel = await loadSelections(db, id)
+  return c.json({ id: r.id, name: r.name, timezone: r.timezone, ownerEmail: r.owner_email, profile, version: r.profile_version ?? 0, selections: sel, completeness: completeness(profile, sel), subscriptions: subs })
 })
 
 adminRoutes.put('/clinics/:id', async (c) => {
   const id = c.req.param('id'); if (!isUuid(id)) throw new ApiError(404, 'not_found', 'Not found')
-  const b = await body(c); noExtra(b, ['expectedVersion', 'clinicName', 'profile', 'address', 'phone'])
+  const b = await body(c); noExtra(b, ['expectedVersion', 'clinicName', 'profile', 'selections'])
   if (!Number.isInteger(b.expectedVersion) || (b.expectedVersion as number) < 0) throw bad('expectedVersion must be an integer')
-  const name = str(b.clinicName, 200), p = profile(b.profile), s = extras(b), now = toDb(c.get('now'))
-  if (p.slug && await taken(c.get('db'), p, id)) throw new ApiError(409, 'slug_taken', 'Another clinic already uses this address')
-  const v = await c.get('db').tx(async (q) => {
-    const [cl] = await q.rows('SELECT 1 FROM clinic WHERE id = $1', [id]); if (!cl) throw new ApiError(404, 'not_found', 'Not found')
-    await q.run('INSERT INTO clinic_settings (clinic_id, updated_at) VALUES ($1, $2) ON CONFLICT DO NOTHING', [id, now])
-    const [r] = await q.rows<{ profile_version: number }>('SELECT profile_version FROM clinic_settings WHERE clinic_id = $1 FOR UPDATE', [id])
-    if (r.profile_version !== b.expectedVersion) throw new ApiError(409, 'stale', 'The profile changed; reload and try again')
+  const name = str(b.clinicName, 200), p = profile(b.profile), sel = b.selections === undefined ? undefined : selectionsIn(b.selections), now = c.get('now')
+  const [cl] = await c.get('db').rows('SELECT 1 FROM clinic WHERE id = $1', [id]); if (!cl) throw new ApiError(404, 'not_found', 'Not found')
+  const v = await writeProfile(c.get('db'), id, b.expectedVersion as number, p, sel, now, async (q) => {
     if (name) await q.run('UPDATE clinic SET name = $1 WHERE id = $2', [name, id])
-    await q.run('UPDATE clinic_settings SET profile = $1::jsonb, profile_version = profile_version + 1, settings = settings || $2::jsonb, settings_version = settings_version + 1, updated_at = $3 WHERE clinic_id = $4', [JSON.stringify(p), JSON.stringify(s), now, id])
-    await audit(q, id, 'admin.profile.updated', { state: p.state }, now)
-    return r.profile_version + 1
+    await audit(q, id, 'admin.profile.updated', { state: p.state }, new Date(now))
   }).catch((e) => { throw e instanceof DuplicateKeyError ? new ApiError(409, 'slug_taken', 'Another clinic already uses this address') : e })
   return c.json({ version: v })
 })
@@ -136,4 +125,44 @@ adminRoutes.delete('/clinics/:id/subscriptions/:sid', async (c) => {
     await audit(q, id, 'admin.subscription.removed', {}, now)
   })
   return c.body(null, 204)
+})
+
+// ---- catalog: the specialties, services and languages clinics choose from. Clinics never add entries; options are disabled, never deleted, so no clinic loses a selection. ----
+const labelsIn = (v: unknown) => {
+  if (!isRec(v)) throw bad('labels are required'); noExtra(v, ['en', 'fr', 'ar'])
+  return Object.fromEntries(['en', 'fr', 'ar'].map((l) => [l, str(v[l], 80, true)!]))
+}
+const posIn = (v: unknown) => { if (v === undefined) return undefined; if (!Number.isInteger(v) || (v as number) < 0 || (v as number) > 9999) throw bad('Invalid position'); return v as number }
+const parentIn = async (q: Db, kind: string, v: unknown) => {
+  if (v === undefined || v === null) return null
+  if (kind !== 'service' || typeof v !== 'string') throw bad('Only a service can belong to a specialty')
+  const [p] = await q.rows('SELECT 1 FROM catalog_item WHERE id = $1 AND kind = $2', [v, 'specialty']); if (!p) throw bad('Unknown specialty'); return v
+}
+adminRoutes.get('/catalog', async (c) => {
+  const rows = await c.get('db').rows<Record<string, unknown>>(`SELECT i.id, i.kind, i.parent_id AS "parentId", i.labels, i.active, i.position, (SELECT count(*) FROM clinic_catalog_item k WHERE k.item_id = i.id)::int AS uses FROM catalog_item i ORDER BY i.kind, i.position, i.id LIMIT 500`)
+  return c.json({ items: rows })
+})
+adminRoutes.post('/catalog', async (c) => {
+  const b = await body(c); noExtra(b, ['id', 'kind', 'parentId', 'labels', 'position'])
+  if (typeof b.id !== 'string' || !/^[a-z][a-z0-9_]{1,59}$/.test(b.id)) throw bad('The id must be lowercase letters, digits and underscores')
+  if (typeof b.kind !== 'string' || !['specialty', 'service', 'language'].includes(b.kind)) throw bad('Invalid kind')
+  const labels = labelsIn(b.labels), kind = b.kind
+  await c.get('db').tx(async (q) => {
+    const parent = await parentIn(q, kind, b.parentId)
+    await q.run('INSERT INTO catalog_item (id, kind, parent_id, labels, position) VALUES ($1,$2,$3,$4::jsonb,$5)', [b.id, kind, parent, JSON.stringify(labels), posIn(b.position) ?? 0])
+  }).catch((e) => { throw e instanceof DuplicateKeyError ? new ApiError(409, 'exists', 'This id already exists') : e })
+  return c.json({ id: b.id }, 201)
+})
+adminRoutes.put('/catalog/:id', async (c) => {
+  const id = c.req.param('id'), b = await body(c); noExtra(b, ['parentId', 'labels', 'position', 'active'])
+  if (b.active !== undefined && typeof b.active !== 'boolean') throw bad('active must be true or false')
+  const ok = await c.get('db').tx(async (q) => {
+    const [cur] = await q.rows<{ kind: string }>('SELECT kind FROM catalog_item WHERE id = $1 FOR UPDATE', [id]); if (!cur) return false
+    const parent = b.parentId === undefined ? undefined : await parentIn(q, cur.kind, b.parentId)
+    await q.run(`UPDATE catalog_item SET labels = coalesce($2::jsonb, labels), parent_id = CASE WHEN $3::boolean THEN $4 ELSE parent_id END, position = coalesce($5::int, position), active = coalesce($6::boolean, active) WHERE id = $1`,
+      [id, b.labels === undefined ? null : JSON.stringify(labelsIn(b.labels)), parent !== undefined, parent ?? null, posIn(b.position) ?? null, b.active ?? null])
+    return true
+  })
+  if (!ok) throw new ApiError(404, 'not_found', 'Not found')
+  return c.json({ ok: true })
 })
