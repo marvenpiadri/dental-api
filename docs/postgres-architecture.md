@@ -162,3 +162,11 @@ Known limit: search with `LIKE '%x%'` across name, phone and number cannot use t
 - Profile JSON now holds identity, location, contact, address/phone, dentist, per-day opening hours, slug; `specialties/services/languages` are no longer profile keys. One write path (`src/profile/bundle.ts: writeProfile`) for owner and operator: revision check, server-kept slug history and `publishedAt`, publish rules (description, location, address, contact, specialty, slug), catalog validation.
 - Public API: `/v1/public/clinics` (filters specialty/service/language), `/clinics/:country/:city/:slug?lang=` (or `{redirectTo}` for an old slug), `/catalog?lang=`, `/sitemap`. No ids, subscription or owner data.
 - Operator creation is minimal (clinic, owner, subscription); the profile is completed afterwards.
+
+
+## Status 2026-11-29: trial sign-up, approval and deletion
+
+- Migrations 0017 (catalog and structured profile) and 0018 (`purge_clinic`) are applied to Neon.
+- `POST /v1/public/signup` creates a clinic whose owner is suspended with reason `pending_approval`: the owner cannot sign in (a correct password gets a 403 `pending_approval`) and nothing is listed publicly. At most 20 sign-ups per hour and 200 pending in total.
+- Operator: `POST /v1/admin/clinics/:id/approve` opens the account and adds a 14-day subscription starting today. `DELETE /v1/admin/clinics/:id?confirm=<clinic name>` removes the clinic and everything it owns through `purge_clinic()`, after the stored files are deleted. Append-only tables can be deleted from only inside that function (owner role plus a transaction-local flag); the runtime role still cannot delete history directly.
+- Not enforced: an expired trial does not lock the account by itself; the operator list shows the subscription status and deletion is manual.

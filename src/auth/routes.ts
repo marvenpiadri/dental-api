@@ -10,8 +10,9 @@ import type { Role } from './permissions'
 
 const MAX_FAILURES = 5
 const LOCK_MS = 15 * 60_000
-type StaffRow = { id: string; clinic_id: string; password_hash: string; failed_logins: number; locked_until: string | null; suspended_at: string | null; role: Role; name: string }
+type StaffRow = { id: string; clinic_id: string; password_hash: string; failed_logins: number; locked_until: string | null; suspended_at: string | null; suspended_reason: string | null; role: Role; name: string }
 
+export const PENDING = 'pending_approval'
 export const authRoutes = new Hono<AppEnv>()
 
 authRoutes.post('/login', async (c) => {
@@ -22,12 +23,14 @@ authRoutes.post('/login', async (c) => {
     return fail(c, new ApiError(400, 'bad_request', 'Invalid request'))
   const db = c.get('db'), now = c.get('now'), cfg = c.get('config')
   const email = body.email.trim().toLowerCase()
-  const [u] = await db.rows<StaffRow>('SELECT id, clinic_id, password_hash, failed_logins, locked_until, suspended_at, role, name FROM staff WHERE email_norm = $1', [email])
+  const [u] = await db.rows<StaffRow>('SELECT id, clinic_id, password_hash, failed_logins, locked_until, suspended_at, suspended_reason, role, name FROM staff WHERE email_norm = $1', [email])
   // Same work whether or not the account exists, so timing does not reveal accounts.
   const passwords = c.get('passwords')
   // A service outage throws 503 here: it is not a wrong password, so it neither counts as a failed login nor locks anyone.
   const { ok, upgrade } = await verifyStored(passwords, body.password, u?.password_hash ?? DUMMY_HASH, c.env.PASSWORD_PEPPER)
   if (u?.locked_until && fromDb(u.locked_until) > now) return fail(c, new ApiError(429, 'locked', 'Too many attempts. Try again later.'))
+  // A correct password on a sign-up that has not been approved yet gets a clear answer instead of "incorrect".
+  if (u && ok && u.suspended_reason === PENDING) return fail(c, new ApiError(403, 'pending_approval', 'Your account is awaiting approval. We will contact you soon.'))
   if (!u || !ok || u.suspended_at) {
     if (u) await db.run('UPDATE staff SET locked_until = CASE WHEN failed_logins + 1 >= $1 THEN $2::timestamptz ELSE locked_until END, failed_logins = failed_logins + 1 WHERE id = $3', [MAX_FAILURES, toDb(now + LOCK_MS), u.id])
     return bad()

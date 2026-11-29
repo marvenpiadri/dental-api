@@ -9,9 +9,10 @@ import { parseLimit } from '../lib/pagination'
 import { profileIn } from '../settings/routes'
 import { completeness, loadSelections, selectionsIn, writeProfile } from '../profile/bundle'
 import { createClinic } from './bootstrap'
+import { PENDING } from '../auth/routes'
 
 /**
- * Operator console API: the owner of Dontalist creates clinic accounts and public profiles by hand and records subscriptions. Clients cannot sign up or subscribe themselves.
+ * Operator console API: the owner of Dontalist creates clinic accounts and public profiles by hand and records subscriptions. Clients can sign up for a trial (public/routes.ts) but nothing opens until the operator approves it here.
  * Guarded by the ADMIN_TOKEN secret (header x-dontalist-admin); without a 32+ character token the whole API answers 404.
  */
 export const adminRoutes = new Hono<AppEnv>()
@@ -72,14 +73,16 @@ adminRoutes.get('/clinics', async (c) => {
   const today = new Date(c.get('now')).toISOString().slice(0, 10), term = q.q?.trim() || null, db = c.get('db')
   const where = `($1::text IS NULL OR strpos(lower(c.name || ' ' || coalesce(s.profile ->> 'city', '') || ' ' || coalesce(s.profile ->> 'slug', '')), lower($1)) > 0)`
   const [rows, [n]] = await Promise.all([
-    db.rows<Record<string, string | null>>(`SELECT c.id, c.name, s.profile ->> 'city' AS city, s.profile ->> 'slug' AS slug, s.profile ->> 'state' AS state, o.email_norm AS owner_email, u.starts_on, u.ends_on
+    db.rows<Record<string, string | boolean | null>>(`SELECT c.id, c.name, c.created_at, s.profile ->> 'city' AS city, s.profile ->> 'slug' AS slug, s.profile ->> 'state' AS state, o.email_norm AS owner_email, u.starts_on, u.ends_on,
+        EXISTS (SELECT 1 FROM staff WHERE clinic_id = c.id AND suspended_reason = '${PENDING}') AS pending,
+        (SELECT detail ->> 'phone' FROM audit_event WHERE clinic_id = c.id AND action = 'signup' LIMIT 1) AS phone
         FROM clinic c LEFT JOIN clinic_settings s ON s.clinic_id = c.id
         LEFT JOIN LATERAL (SELECT email_norm FROM staff WHERE clinic_id = c.id AND role = 'owner' ORDER BY created_at, id LIMIT 1) o ON true
         LEFT JOIN LATERAL (SELECT starts_on, ends_on FROM clinic_subscription WHERE clinic_id = c.id ORDER BY (daterange(starts_on, ends_on, '[]') @> $2::date) DESC, ends_on DESC LIMIT 1) u ON true
-       WHERE ${where} ORDER BY lower(c.name), c.id LIMIT $3 OFFSET $4`, [term, today, limit, offset]),
+       WHERE ${where} ORDER BY pending DESC, lower(c.name), c.id LIMIT $3 OFFSET $4`, [term, today, limit, offset]),
     db.rows<{ n: string }>(`SELECT count(*) AS n FROM clinic c LEFT JOIN clinic_settings s ON s.clinic_id = c.id WHERE ${where}`, [term]),
   ])
-  return c.json({ total: Number(n.n), offset, limit, items: rows.map((r) => ({ id: r.id, name: r.name, city: r.city, slug: r.slug, state: r.state ?? 'draft', ownerEmail: r.owner_email, startsOn: r.starts_on, endsOn: r.ends_on, subscription: statusOf(r.starts_on, r.ends_on, today) })) })
+  return c.json({ total: Number(n.n), offset, limit, items: rows.map((r) => ({ id: r.id, name: r.name, city: r.city, slug: r.slug, state: r.state ?? 'draft', ownerEmail: r.owner_email, startsOn: r.starts_on, endsOn: r.ends_on, subscription: statusOf(r.starts_on, r.ends_on, today), pending: r.pending, phone: r.phone, signedUpAt: r.created_at })) })
 })
 
 adminRoutes.get('/clinics/:id', async (c) => {
@@ -124,6 +127,31 @@ adminRoutes.delete('/clinics/:id/subscriptions/:sid', async (c) => {
     const gone = await q.rows('DELETE FROM clinic_subscription WHERE id = $1 AND clinic_id = $2 RETURNING id', [sid, id]); if (!gone.length) throw new ApiError(404, 'not_found', 'Not found')
     await audit(q, id, 'admin.subscription.removed', {}, now)
   })
+  return c.body(null, 204)
+})
+
+const TRIAL_DAYS = 14
+adminRoutes.post('/clinics/:id/approve', async (c) => {
+  const id = c.req.param('id'); if (!isUuid(id)) throw new ApiError(404, 'not_found', 'Not found')
+  const now = c.get('now'), today = new Date(now).toISOString().slice(0, 10), end = new Date(now + (TRIAL_DAYS - 1) * 86_400_000).toISOString().slice(0, 10)
+  await c.get('db').tx(async (q) => {
+    const on = await q.rows('UPDATE staff SET suspended_at = NULL, suspended_reason = NULL, failed_logins = 0, locked_until = NULL WHERE clinic_id = $1 AND suspended_reason = $2 RETURNING id', [id, PENDING])
+    if (!on.length) throw new ApiError(409, 'not_pending', 'This account is not waiting for approval')
+    await q.run('INSERT INTO clinic_subscription (id, clinic_id, starts_on, ends_on, note, created_at) VALUES ($1, $2, $3, $4, $5, $6)', [newId(), id, today, end, `Free trial, ${TRIAL_DAYS} days`, toDb(now)])
+    await audit(q, id, 'admin.clinic.approved', { startsOn: today, endsOn: end }, toDb(now))
+  }).catch((e) => { throw e instanceof ExclusionError ? new ApiError(409, 'overlap', 'This period overlaps an existing one') : e })
+  return c.json({ startsOn: today, endsOn: end })
+})
+
+// Removes a clinic and everything it owns, for good. The operator must type the clinic's name; the file bytes go first so nothing is orphaned in the bucket.
+adminRoutes.delete('/clinics/:id', async (c) => {
+  const id = c.req.param('id'); if (!isUuid(id)) throw new ApiError(404, 'not_found', 'Not found')
+  const db = c.get('db'), [cl] = await db.rows<{ name: string }>('SELECT name FROM clinic WHERE id = $1', [id])
+  if (!cl) throw new ApiError(404, 'not_found', 'Not found')
+  if (c.req.query('confirm') !== cl.name) throw bad('Type the clinic name to confirm')
+  const keys = await db.rows<{ r2_key: string }>('SELECT r2_key FROM file WHERE clinic_id = $1', [id]), store = c.get('files')
+  try { for (const k of keys) await store.delete(k.r2_key) } catch { throw new ApiError(502, 'storage_unavailable', 'Could not remove the stored files. Nothing was deleted; try again.') }
+  await db.run('SELECT purge_clinic($1)', [id])
   return c.body(null, 204)
 })
 

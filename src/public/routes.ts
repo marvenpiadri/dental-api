@@ -2,6 +2,12 @@ import { Hono } from 'hono'
 import { ApiError, fail } from '../http/errors'
 import type { AppEnv } from '../http/context'
 import { parseLimit } from '../lib/pagination'
+import { createClinic } from '../admin/bootstrap'
+import { PENDING } from '../auth/routes'
+import { validPassword } from '../auth/password'
+import { newId } from '../lib/ids'
+import { toDb } from '../lib/time'
+import { DuplicateKeyError } from '../db/client'
 
 /** The public clinic directory: no sign-in, read-only, bounded. A clinic is listed only while a subscription period covers today AND its own profile is "published". Only public fields leave the database. */
 export const publicRoutes = new Hono<AppEnv>()
@@ -101,3 +107,32 @@ publicRoutes.get('/clinics/:country/:city/:slug', async (c) => {
   })
 })
 const pick2 = (o: Record<string, unknown>, keys: string[]) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]))
+
+// ---- self sign-up: a 14-day free trial that the operator approves by hand. Until then the owner cannot sign in and nothing is listed publicly. ----
+const SIGNUP_PER_HOUR = 20, SIGNUP_PENDING_MAX = 200
+const text = (v: unknown, max: number) => { if (typeof v !== 'string' || !v.trim() || v.length > max) throw new ApiError(400, 'bad_request', 'Invalid request'); return v.trim() }
+publicRoutes.post('/signup', async (c) => {
+  const b = await c.req.json().catch(() => null)
+  if (typeof b !== 'object' || b === null || Array.isArray(b)) throw new ApiError(400, 'bad_request', 'Invalid request')
+  for (const k of Object.keys(b)) if (!['clinicName', 'ownerName', 'email', 'phone', 'password'].includes(k)) throw new ApiError(400, 'bad_request', 'Invalid request')
+  const r = b as Record<string, unknown>, clinicName = text(r.clinicName, 200), ownerName = text(r.ownerName, 200), email = text(r.email, 254), phone = text(r.phone, 30), password = r.password
+  if (!/^[+\d][\d ().-]{5,29}$/.test(phone)) throw new ApiError(400, 'bad_request', 'Enter a phone number we can reach you on')
+  if (typeof password !== 'string' || !validPassword(password)) throw new ApiError(400, 'weak_password', 'Use a password of at least 12 characters')
+  const db = c.get('db'), now = c.get('now')
+  // Bounded: a flood of sign-ups cannot fill the database before the operator looks.
+  const [n] = await db.rows<{ hour: string; pending: string }>(`SELECT count(*) FILTER (WHERE c.created_at > $1) AS hour, count(*) AS pending FROM staff s JOIN clinic c ON c.id = s.clinic_id WHERE s.suspended_reason = $2`, [toDb(now - 3_600_000), PENDING])
+  if (Number(n.hour) >= SIGNUP_PER_HOUR || Number(n.pending) >= SIGNUP_PENDING_MAX) throw new ApiError(429, 'busy', 'Sign-up is busy. Please try again later.')
+  try {
+    await createClinic(db, c.get('passwords'), { clinicName, ownerEmail: email, ownerName, password }, now, async (q, clinicId) => {
+      await q.run(`INSERT INTO clinic_settings (clinic_id, settings, settings_version, profile, profile_version, updated_at) VALUES ($1, '{}'::jsonb, 1, '{"state":"draft"}'::jsonb, 1, $2)`, [clinicId, toDb(now)])
+      await q.run('UPDATE staff SET suspended_at = $1, suspended_reason = $2 WHERE clinic_id = $3', [toDb(now), PENDING, clinicId])
+      await q.run('INSERT INTO audit_event (id, clinic_id, action, target_type, detail, created_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6)', [newId(), clinicId, 'signup', 'clinic', JSON.stringify({ phone }), toDb(now)])
+    })
+  } catch (e) {
+    if (e instanceof Error && e.message === 'email already in use') throw new ApiError(409, 'email_taken', 'This email already has an account')
+    if (e instanceof Error && e.message.startsWith('invalid')) throw new ApiError(400, 'bad_request', 'Invalid request')
+    if (e instanceof DuplicateKeyError) throw new ApiError(409, 'email_taken', 'This email already has an account')
+    throw e
+  }
+  return c.json({ status: 'pending' }, 201)
+})
