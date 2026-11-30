@@ -88,6 +88,8 @@ describe('prescriptions', () => {
     const a = await h.json(await h.call('dentA', 'GET', `/v1/patients/${pid}/prescriptions?limit=5`)); expect(a.items.length).toBe(5); expect(a.nextCursor).toBeTruthy()
     expect((await h.call('dentA', 'GET', `/v1/patients/${pid}/prescriptions?limit=500`)).status).toBe(400)
     expect((await h.call('ownerB', 'GET', `/v1/patients/${pid}/prescriptions`)).status).toBe(404)
+    const f = await h.json(await h.call('dentA', 'GET', `/v1/patients/${pid}/prescriptions?limit=2&full=1`)); expect(f.items.length).toBe(2); expect(f.items[0].items).toBeDefined(); expect(f.items[0].version).toBeGreaterThan(0); expect(f.nextCursor).toBeTruthy()
+    expect((await h.call('dentA', 'GET', `/v1/patients/${pid}/prescriptions?limit=101&full=1`)).status).toBe(400)
     const id = await draft([{ name: '<script>alert(1)</script>' }]); await issue(id)
     expect((await h.call('ownerB', 'GET', `/v1/prescriptions/${id}`)).status).toBe(404)
     const pr = await h.call('dentA', 'GET', `/v1/prescriptions/${id}/print?lang=fr`); const html = await pr.text()

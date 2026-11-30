@@ -82,7 +82,7 @@ adminRoutes.get('/clinics', async (c) => {
        WHERE ${where} ORDER BY pending DESC, lower(c.name), c.id LIMIT $3 OFFSET $4`, [term, today, limit, offset]),
     db.rows<{ n: string }>(`SELECT count(*) AS n FROM clinic c LEFT JOIN clinic_settings s ON s.clinic_id = c.id WHERE ${where}`, [term]),
   ])
-  return c.json({ total: Number(n.n), offset, limit, items: rows.map((r) => ({ id: r.id, name: r.name, city: r.city, slug: r.slug, state: r.state ?? 'draft', ownerEmail: r.owner_email, startsOn: r.starts_on, endsOn: r.ends_on, subscription: statusOf(r.starts_on, r.ends_on, today), pending: r.pending, phone: r.phone, signedUpAt: r.created_at })) })
+  return c.json({ total: Number(n.n), offset, limit, items: rows.map((r) => ({ id: r.id, name: r.name, city: r.city, slug: r.slug, state: r.state ?? 'draft', ownerEmail: r.owner_email, startsOn: r.starts_on, endsOn: r.ends_on, subscription: statusOf(r.starts_on as string | null, r.ends_on as string | null, today), pending: r.pending, phone: r.phone, signedUpAt: r.created_at })) })
 })
 
 adminRoutes.get('/clinics/:id', async (c) => {

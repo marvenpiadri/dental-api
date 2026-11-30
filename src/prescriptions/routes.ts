@@ -93,8 +93,10 @@ prescriptionRoutes.get('/patients/:id/prescriptions', requires('clinical.view'),
   const args: unknown[] = [p.clinicId, pid]; let w = ''
   if (cur) { args.push(cur[0], cur[1]); w = ' AND (created_at, id) < ($3::timestamptz, $4::uuid)' }
   args.push(limit + 1)
-  const rows = await c.get('db').rows(`SELECT id, patient_id, dentist_id, status, number, items, version, created_at, issued_at, voided_at FROM prescription WHERE clinic_id = $1 AND patient_id = $2${w} ORDER BY created_at DESC, id DESC LIMIT $${args.length}`, args)
+  const full = c.req.query('full') === '1' // the app's list: whole documents (at most 100 per page, each at most 30 lines)
+  const rows = await c.get('db').rows(`SELECT ${full ? COLS : 'id, patient_id, dentist_id, status, number, items, version, created_at, issued_at, voided_at'} FROM prescription WHERE clinic_id = $1 AND patient_id = $2${w} ORDER BY created_at DESC, id DESC LIMIT $${args.length}`, args)
   const r = page(rows, limit, (x) => encodeCursor(String(x.created_at), String(x.id)))
+  if (full) return c.json({ items: r.items.map(view), nextCursor: r.nextCursor })
   return c.json({ items: r.items.map((x) => ({ id: x.id, dentistId: x.dentist_id ?? undefined, status: x.status, number: x.number ?? undefined, medications: (x.items as { name?: string }[]).map((i) => i.name).filter(Boolean), createdAt: iso(x.created_at), issuedAt: iso(x.issued_at), voidedAt: iso(x.voided_at) })), nextCursor: r.nextCursor })
 })
 prescriptionRoutes.post('/patients/:id/prescriptions', requires('clinical.create'), async (c) => {
