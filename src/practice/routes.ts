@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { ApiError, fail } from '../http/errors'
 import { authenticate, requires } from '../http/middleware'
 import type { AppEnv } from '../http/context'
-import type { Db } from '../db/client'
+import { DuplicateKeyError, type Db } from '../db/client'
 import { decodeCursor, encodeCursor, page, parseLimit } from '../lib/pagination'
 import { formatMoney, parseMoney } from '../lib/money'
 import { isUuid, newId } from '../lib/ids'
@@ -11,7 +11,7 @@ import { toDb } from '../lib/time'
 /** Practice management: expenses, stock (with a ledger), lab orders, tasks, implant and sterilization records, equipment. Every list is paged. */
 export const practiceRoutes = new Hono<AppEnv>()
 practiceRoutes.use('*', authenticate)
-practiceRoutes.onError((e, c) => { if (e instanceof ApiError) return fail(c, e); throw e })
+practiceRoutes.onError((e, c) => { if (e instanceof ApiError) return fail(c, e); if (e instanceof DuplicateKeyError) return fail(c, new ApiError(409, 'duplicate', 'Already exists')); throw e })
 const bad = (m = 'Invalid request') => new ApiError(400, 'bad_request', m)
 const notFound = () => new ApiError(404, 'not_found', 'Not found')
 const body = async (c: { req: { json: () => Promise<unknown> } }) => { const b = await c.req.json().catch(() => null); if (!b || typeof b !== 'object' || Array.isArray(b)) throw bad(); return b as Record<string, unknown> }
@@ -20,6 +20,8 @@ const day = (v: unknown, required = true): string | null => { if (v === undefine
 const today = (now: number) => new Date(now).toISOString().slice(0, 10)
 const money = (v: unknown, allowZero = false): string => { const s = typeof v === 'number' && Number.isFinite(v) ? String(v) : v; if (typeof s !== 'string' || !/^\d{1,10}(\.\d{1,2})?$/.test(s)) throw bad('Invalid amount'); const m = formatMoney(parseMoney(s)); if (!allowZero && Number(m) <= 0) throw bad('Amount must be above zero'); return m }
 const nat = (v: unknown, max: number, dflt?: number): number => { if (v === undefined && dflt !== undefined) return dflt; if (!Number.isInteger(v) || (v as number) < 0 || (v as number) > max) throw bad(); return v as number }
+/** The app may choose the id of a new record, so it can refer to it before the reply comes back. */
+const newOrGiven = (b: Record<string, unknown>): string => { if (b.id === undefined) return newId(); if (typeof b.id !== 'string' || !isUuid(b.id)) throw bad('Invalid id'); return b.id }
 const id = (c: { req: { param: (k: string) => string } }) => { const x = c.req.param('id'); if (!isUuid(x)) throw notFound(); return x }
 const patientOk = async (db: Db, clinicId: string, pid: unknown) => { if (typeof pid !== 'string' || !isUuid(pid) || !(await db.rows('SELECT 1 FROM patient WHERE id = $1 AND clinic_id = $2', [pid, clinicId])).length) throw notFound() }
 const range = (q: Record<string, string>) => { const from = day(q.from)!, to = day(q.to)!; if (to < from || (Date.parse(to) - Date.parse(from)) / 864e5 > 400) throw bad('from/to must be a range of at most 400 days'); return { from, to } }
@@ -51,7 +53,7 @@ practiceRoutes.get('/practice/expenses/summary', requires('practice.view'), asyn
   return c.json({ items: rows.map((r) => ({ category: r.category, total: Number(r.total) })), total: rows.reduce((s, r) => s + Number(r.total), 0) })
 })
 practiceRoutes.post('/practice/expenses', requires('practice.create'), async (c) => {
-  const b = await body(c), p = c.get('principal'), i = newId()
+  const b = await body(c), p = c.get('principal'), i = newOrGiven(b)
   await c.get('db').run('INSERT INTO expense (id, clinic_id, day, label, amount, category, created_at, created_by) VALUES ($1,$2,$3::date,$4,$5,$6,$7,$8)', [i, p.clinicId, day(b.day), str(b.label, 200, true), money(b.amount), cat(b.category), toDb(c.get('now')), p.staffId])
   return c.json({ id: i }, 201)
 })
@@ -77,7 +79,7 @@ practiceRoutes.get('/practice/stock', requires('practice.view'), async (c) => {
   return c.json({ items: r.items.map(stockView), nextCursor: r.nextCursor })
 })
 practiceRoutes.post('/practice/stock', requires('practice.create'), async (c) => {
-  const b = await body(c), p = c.get('principal'), i = newId(), qty = nat(b.qty, 1_000_000, 0), now = c.get('now')
+  const b = await body(c), p = c.get('principal'), i = newOrGiven(b), qty = nat(b.qty, 1_000_000, 0), now = c.get('now')
   await c.get('db').tx(async (db) => {
     const [n] = await db.rows<{ n: string }>('SELECT count(*) n FROM stock_item WHERE clinic_id = $1 AND archived_at IS NULL', [p.clinicId]); if (Number(n.n) >= 2000) throw new ApiError(409, 'limit', 'Too many stock items')
     await db.run('INSERT INTO stock_item (id, clinic_id, name, qty, min_qty, unit, expires, supplier) VALUES ($1,$2,$3,$4,$5,$6,$7::date,$8)', [i, p.clinicId, str(b.name, 200, true), qty, nat(b.min, 1_000_000, 0), str(b.unit, 20), day(b.expires, false), str(b.supplier, 200)])
@@ -131,7 +133,7 @@ practiceRoutes.get('/practice/lab', requires('practice.view'), async (c) => {
   return c.json({ items: r.items.map(labView), nextCursor: r.nextCursor })
 })
 practiceRoutes.post('/practice/lab', requires('practice.create'), async (c) => {
-  const b = await body(c), p = c.get('principal'), i = newId(), now = c.get('now')
+  const b = await body(c), p = c.get('principal'), i = newOrGiven(b), now = c.get('now')
   await c.get('db').tx(async (db) => {
     await patientOk(db, p.clinicId, b.patientId)
     await db.run('INSERT INTO lab_order (id, clinic_id, patient_id, work, lab, due, tooth, shade, cost, created_at) VALUES ($1,$2,$3,$4,$5,$6::date,$7,$8,$9,$10)', [i, p.clinicId, b.patientId, str(b.work, 200, true), str(b.lab, 200, true), day(b.due), tooth(b.tooth), str(b.shade, 20), b.cost === undefined || b.cost === null ? null : money(b.cost, true), toDb(now)])
@@ -163,7 +165,7 @@ practiceRoutes.get('/tasks', requires('tasks.view'), async (c) => {
   return c.json({ items: r.items.map((x) => ({ id: x.id, text: x.text, done: x.done })), nextCursor: r.nextCursor })
 })
 practiceRoutes.post('/tasks', requires('tasks.create'), async (c) => {
-  const b = await body(c), p = c.get('principal'), i = newId()
+  const b = await body(c), p = c.get('principal'), i = newOrGiven(b)
   const [n] = await c.get('db').rows<{ n: string }>('SELECT count(*) n FROM task WHERE clinic_id = $1 AND NOT done', [p.clinicId]); if (Number(n.n) >= 1000) throw new ApiError(409, 'limit', 'Too many open tasks')
   await c.get('db').run('INSERT INTO task (id, clinic_id, text, created_at, created_by) VALUES ($1,$2,$3,$4,$5)', [i, p.clinicId, str(b.text, 500, true), toDb(c.get('now')), p.staffId]); return c.json({ id: i }, 201)
 })
@@ -187,7 +189,7 @@ practiceRoutes.get('/practice/implants', requires('practice.view'), async (c) =>
   return c.json({ items: r.items.map((x) => ({ id: x.id, patientId: x.patient_id, tooth: x.tooth, brand: x.brand, lot: x.lot, day: x.day })), nextCursor: r.nextCursor })
 })
 practiceRoutes.post('/practice/implants', requires('practice.create'), async (c) => {
-  const b = await body(c), p = c.get('principal'), i = newId(), t = tooth(b.tooth); if (!t) throw bad('tooth is required')
+  const b = await body(c), p = c.get('principal'), i = newOrGiven(b), t = tooth(b.tooth); if (!t) throw bad('tooth is required')
   await c.get('db').tx(async (db) => { await patientOk(db, p.clinicId, b.patientId); await db.run('INSERT INTO implant_record (id, clinic_id, patient_id, tooth, brand, lot, day, created_at, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7::date,$8,$9)', [i, p.clinicId, b.patientId, t, str(b.brand, 100, true), str(b.lot, 60, true), day(b.day), toDb(c.get('now')), p.staffId]) })
   return c.json({ id: i }, 201)
 })
@@ -196,7 +198,7 @@ practiceRoutes.get('/practice/sterilization', requires('practice.view'), async (
   return c.json({ items: r.items.map((x) => ({ id: x.id, day: x.day, device: x.device, lot: x.lot, operator: x.operator })), nextCursor: r.nextCursor })
 })
 practiceRoutes.post('/practice/sterilization', requires('practice.create'), async (c) => {
-  const b = await body(c), p = c.get('principal'), i = newId()
+  const b = await body(c), p = c.get('principal'), i = newOrGiven(b)
   await c.get('db').run('INSERT INTO sterilization_cycle (id, clinic_id, day, device, lot, operator, created_at) VALUES ($1,$2,$3::date,$4,$5,$6,$7)', [i, p.clinicId, day(b.day), str(b.device, 100, true), str(b.lot, 60, true), str(b.operator, 100, true), toDb(c.get('now'))]); return c.json({ id: i }, 201)
 })
 
@@ -209,7 +211,7 @@ practiceRoutes.get('/practice/equipment', requires('practice.view'), async (c) =
   return c.json({ items: r.items.map(eqView), nextCursor: r.nextCursor })
 })
 practiceRoutes.post('/practice/equipment', requires('practice.create'), async (c) => {
-  const b = await body(c), p = c.get('principal'), i = newId()
+  const b = await body(c), p = c.get('principal'), i = newOrGiven(b)
   await c.get('db').run('INSERT INTO equipment (id, clinic_id, name, serial, location, every_months, last_service) VALUES ($1,$2,$3,$4,$5,$6,$7::date)', [i, p.clinicId, str(b.name, 200, true), str(b.serial, 100), str(b.location, 100), months(b.everyMonths), day(b.lastService, false)]); return c.json({ id: i }, 201)
 })
 practiceRoutes.patch('/practice/equipment/:id', requires('practice.edit'), async (c) => {

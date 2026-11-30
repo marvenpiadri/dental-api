@@ -115,3 +115,20 @@ describe('tasks, implants, sterilization, equipment', () => {
     expect((await h.call('ownerB', 'POST', `/v1/practice/equipment/${e}/services`, { day: '2026-06-01' })).status).toBe(404)
   })
 })
+
+describe('client-chosen ids', () => {
+  it('keeps the id on every create; a reused id is 409, a malformed one 400', async () => {
+    const make = (path: string, b: object) => h.call('ownerA', 'POST', `/v1/${path}`, b)
+    const cases: [string, object][] = [
+      ['practice/expenses', { day: '2026-11-05', label: 'Id', amount: 10 }], ['practice/stock', { name: 'IdItem', qty: 2, min: 1 }],
+      ['practice/lab', { patientId: pid, work: 'Crown', lab: 'L', due: '2026-12-01' }], ['tasks', { text: 'Id task' }],
+      ['practice/implants', { patientId: pid, tooth: '16', brand: 'B', lot: 'L1', day: '2026-11-05' }], ['practice/sterilization', { day: '2026-11-05', device: 'D', lot: 'L', operator: 'O' }],
+      ['practice/equipment', { name: 'IdChair' }],
+    ]
+    for (const [path, b] of cases) {
+      const id = crypto.randomUUID(); const r = await make(path, { ...b, id }); expect(r.status, path).toBe(201); expect((await h.json(r)).id, path).toBe(id)
+      expect((await make(path, { ...b, id })).status, path).toBe(409)
+      expect((await make(path, { ...b, id: 'nope' })).status, path).toBe(400)
+    }
+  })
+})
