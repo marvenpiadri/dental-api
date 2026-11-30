@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { ApiError, fail } from '../http/errors'
 import { authenticate, requires } from '../http/middleware'
 import type { AppEnv } from '../http/context'
-import type { Db } from '../db/client'
+import { DuplicateKeyError, type Db } from '../db/client'
 import { decodeCursor, encodeCursor, page, parseLimit } from '../lib/pagination'
 import { isUuid, newId } from '../lib/ids'
 import { toDb } from '../lib/time'
@@ -10,7 +10,7 @@ import { toDb } from '../lib/time'
 /** The clinic's own medication and allergy lists (nothing is built in) and each patient's allergy and medication records. */
 export const libraryRoutes = new Hono<AppEnv>()
 libraryRoutes.use('*', authenticate)
-libraryRoutes.onError((e, c) => { if (e instanceof ApiError) return fail(c, e); throw e })
+libraryRoutes.onError((e, c) => { if (e instanceof ApiError) return fail(c, e); if (e instanceof DuplicateKeyError) return fail(c, new ApiError(409, 'duplicate', 'Already exists')); throw e })
 const bad = (m = 'Invalid request') => new ApiError(400, 'bad_request', m)
 const notFound = () => new ApiError(404, 'not_found', 'Not found')
 const body = async (c: { req: { json: () => Promise<unknown> } }) => { const b = await c.req.json().catch(() => null); if (!b || typeof b !== 'object' || Array.isArray(b)) throw bad(); return b as Record<string, unknown> }
@@ -43,7 +43,7 @@ libraryRoutes.get('/library/medications', requires('clinical.view'), async (c) =
   const r = await byName(c, 'lib_medication', MED, c.get('principal').clinicId); return c.json({ items: r.items.map(medView), nextCursor: r.nextCursor })
 })
 libraryRoutes.post('/library/medications', requires('clinical.edit'), async (c) => {
-  const b = await body(c), p = c.get('principal'), i = newId(); if (b.kind !== 'generic' && b.kind !== 'brand') throw bad('kind must be generic or brand')
+  const b = await body(c), p = c.get('principal'), i = uid(b.id) ?? newId(); if (b.kind !== 'generic' && b.kind !== 'brand') throw bad('kind must be generic or brand')
   const generic = uid(b.genericId); if ((b.kind === 'brand') !== !!generic) throw bad('A brand needs a genericId; a generic cannot have one')
   await c.get('db').tx(async (db) => {
     if (generic && !(await db.rows("SELECT 1 FROM lib_medication WHERE id = $1 AND clinic_id = $2 AND kind = 'generic'", [generic, p.clinicId])).length) throw bad('Unknown generic')
@@ -66,7 +66,7 @@ libraryRoutes.get('/library/allergies', requires('clinical.view'), async (c) => 
   const r = await byName(c, 'allergy_def', 'id, name, medication_id, external_id, hidden', c.get('principal').clinicId); return c.json({ items: r.items.map(defView), nextCursor: r.nextCursor })
 })
 libraryRoutes.post('/library/allergies', requires('clinical.edit'), async (c) => {
-  const b = await body(c), p = c.get('principal'), i = newId(), med = uid(b.medicationId)
+  const b = await body(c), p = c.get('principal'), i = uid(b.id) ?? newId(), med = uid(b.medicationId)
   await c.get('db').tx(async (db) => {
     if (med && !(await db.rows('SELECT 1 FROM lib_medication WHERE id = $1 AND clinic_id = $2', [med, p.clinicId])).length) throw bad('Unknown medication')
     const [n] = await db.rows<{ n: string }>('SELECT count(*) n FROM allergy_def WHERE clinic_id = $1', [p.clinicId]); if (Number(n.n) >= 2000) throw new ApiError(409, 'limit', 'The allergy list is full')
@@ -92,7 +92,7 @@ libraryRoutes.get('/patients/:id/allergies', requires('clinical.view'), async (c
   return c.json({ items: rows.map(alView) })
 })
 libraryRoutes.post('/patients/:id/allergies', requires('clinical.create'), async (c) => {
-  const p = c.get('principal'), b = await body(c), pid = c.req.param('id'), i = newId(), now = c.get('now'), allergyId = uid(b.allergyId, true)!
+  const p = c.get('principal'), b = await body(c), pid = c.req.param('id'), i = uid(b.id) ?? newId(), now = c.get('now'), allergyId = uid(b.allergyId, true)!
   await c.get('db').tx(async (db) => {
     await patientOk(db, p.clinicId, pid)
     const [d] = await db.rows<{ name: string }>('SELECT name FROM allergy_def WHERE id = $1 AND clinic_id = $2', [allergyId, p.clinicId]); if (!d) throw bad('Unknown allergy')
@@ -130,7 +130,7 @@ libraryRoutes.get('/patients/:id/medications', requires('clinical.view'), async 
   return c.json({ items: rows.map(pmView) })
 })
 libraryRoutes.post('/patients/:id/medications', requires('clinical.create'), async (c) => {
-  const p = c.get('principal'), b = await body(c), pid = c.req.param('id'), i = newId(), now = c.get('now'), medId = uid(b.medicationId, true)!, start = day(b.start), stop = day(b.stop)
+  const p = c.get('principal'), b = await body(c), pid = c.req.param('id'), i = uid(b.id) ?? newId(), now = c.get('now'), medId = uid(b.medicationId, true)!, start = day(b.start), stop = day(b.stop)
   if (start && stop && stop < start) throw bad('stop is before start'); if (b.source !== undefined && !['manual', 'prescribed', 'reported'].includes(String(b.source))) throw bad('Invalid source')
   await c.get('db').tx(async (db) => {
     await patientOk(db, p.clinicId, pid)

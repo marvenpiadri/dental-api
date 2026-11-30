@@ -70,6 +70,16 @@ describe('medication and allergy lists, patient records', () => {
     expect((await h.json(await h.call('ownerB', 'GET', '/v1/library/medications'))).items).toEqual([])
     allergy = (await h.json(await h.call('dentA', 'POST', '/v1/library/allergies', { name: 'Penicillin', medicationId: generic }))).id
   })
+  it('a client-chosen id is kept; reusing it is a conflict, not an error', async () => {
+    const id = crypto.randomUUID()
+    const r = await h.call('dentA', 'POST', '/v1/library/medications', { id, kind: 'generic', name: 'ChosenId' }); expect(r.status).toBe(201); expect((await h.json(r)).id).toBe(id)
+    expect((await h.call('dentA', 'POST', '/v1/library/medications', { id, kind: 'generic', name: 'ChosenId 2' })).status).toBe(409)
+    expect((await h.call('dentA', 'POST', '/v1/library/allergies', { id: 'not-a-uuid', name: 'X' })).status).toBe(400)
+    const aid = crypto.randomUUID(); expect((await h.json(await h.call('dentA', 'POST', '/v1/library/allergies', { id: aid, name: 'ChosenAllergy' }))).id).toBe(aid)
+    const p2 = (await h.json(await h.call('recA', 'POST', '/v1/patients', { fullName: 'Chosen Id' }))).id
+    const pa = crypto.randomUUID(); expect((await h.json(await h.call('dentA', 'POST', `/v1/patients/${p2}/allergies`, { id: pa, allergyId: aid }))).id).toBe(pa)
+    const pm = crypto.randomUUID(); expect((await h.json(await h.call('dentA', 'POST', `/v1/patients/${p2}/medications`, { id: pm, medicationId: id }))).id).toBe(pm)
+  })
   it('patient allergy: duplicate refused, history kept, removal keeps the record', async () => {
     const r = await h.call('dentA', 'POST', `/v1/patients/${pid}/allergies`, { allergyId: allergy, reaction: 'Rash', reactionDate: '2020-05-01' }); expect(r.status).toBe(201); const id = (await h.json(r)).id
     expect((await h.call('dentA', 'POST', `/v1/patients/${pid}/allergies`, { allergyId: allergy })).status).toBe(409)
