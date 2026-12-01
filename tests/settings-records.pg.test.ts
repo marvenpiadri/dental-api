@@ -29,6 +29,16 @@ describe('clinic settings and profile', () => {
     const g = await h.json(await h.call('recA', 'GET', '/v1/clinic/profile')); expect(g.profile.displayName).toBe('Cabinet A'); expect(g.version).toBe(1)
     expect((await h.json(await h.call('ownerA', 'GET', '/v1/clinic'))).version).toBe(1) // settings revision unaffected
   })
+  it('keeps document templates and defaults, and rejects oversized or malformed ones', async () => {
+    const put = (v: number, s: object) => h.call('ownerA', 'PUT', '/v1/clinic', { expectedVersion: v, settings: s })
+    expect((await put(1, { docTemplates: [{ id: 't1', name: 'Mine' }], docDefaults: { invoice: 't1' } })).status).toBe(200)
+    const c = await h.json(await h.call('recA', 'GET', '/v1/clinic')); expect(c.settings.docTemplates[0].id).toBe('t1'); expect(c.settings.docDefaults.invoice).toBe('t1')
+    expect((await put(2, { docTemplates: [{ name: 'no id' }] })).status).toBe(400)
+    expect((await put(2, { docTemplates: [{ id: 't', pad: 'x'.repeat(40_001) }] })).status).toBe(400)
+    expect((await put(2, { docTemplates: Array.from({ length: 31 }, (_, i) => ({ id: `t${i}` })) })).status).toBe(400)
+    expect((await put(2, { docDefaults: { invoice: 5 } })).status).toBe(400)
+    expect((await put(2, { docDefaults: ['x'] })).status).toBe(400)
+  })
 })
 
 describe('closures and price list', () => {

@@ -23,7 +23,7 @@ const day = (v: unknown) => { if (typeof v !== 'string' || !/^\d{4}-\d\d-\d\d$/.
 export const clean = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined))
 export const noExtra = (b: Record<string, unknown>, keys: readonly string[]) => { for (const k of Object.keys(b)) if (!keys.includes(k)) throw bad(`Unknown field "${k}"`) }
 
-const SETTINGS_KEYS = ['legalName', 'taxId', 'bank', 'invoiceNote', 'paymentDays', 'address', 'phone', 'email', 'website', 'countryCode', 'city', 'postalCode', 'hours', 'payerTypes', 'payers', 'customProviders', 'logo'] as const
+const SETTINGS_KEYS = ['legalName', 'taxId', 'bank', 'invoiceNote', 'paymentDays', 'address', 'phone', 'email', 'website', 'countryCode', 'city', 'postalCode', 'hours', 'payerTypes', 'payers', 'customProviders', 'docTemplates', 'docDefaults', 'logo'] as const
 export function settingsIn(b: Record<string, unknown>) {
   noExtra(b, SETTINGS_KEYS)
   const pd = b.paymentDays; if (pd !== undefined && (!Number.isInteger(pd) || (pd as number) < 0 || (pd as number) > 365)) throw bad('paymentDays must be 0-365')
@@ -34,6 +34,9 @@ export function settingsIn(b: Record<string, unknown>) {
     payerTypes: list(b.payerTypes, 10, (x) => { if (typeof x !== 'string' || x.length > 20) throw bad(); return x }),
     payers: list(b.payers, 200, (x) => { if (!isRec(x)) throw bad(); noExtra(x, ['id', 'type', 'name', 'hidden']); return clean({ id: text(x.id, 60) ?? (() => { throw bad() })(), type: text(x.type, 20) ?? (() => { throw bad() })(), name: text(x.name, 120) ?? (() => { throw bad() })(), hidden: x.hidden === true ? true : undefined }) }),
     customProviders: list(b.customProviders, 200, (x) => { if (!isRec(x)) throw bad(); noExtra(x, ['id', 'name', 'short', 'kind', 'aliases', 'custom']); return clean({ id: text(x.id, 60) ?? (() => { throw bad() })(), name: text(x.name, 120) ?? (() => { throw bad() })(), short: text(x.short, 30), kind: text(x.kind, 20) ?? 'other', custom: true, aliases: list(x.aliases, 10, (a) => text(a, 80) ?? '') }) }),
+    // shortcut: templates are stored as the app wrote them (the app normalizes on read); only their size and shape are checked here. Upgrade to a table if clinics need more than 30 or per-template history.
+    docTemplates: list(b.docTemplates, 30, (x) => { if (!isRec(x) || typeof x.id !== 'string' || x.id.length > 60 || JSON.stringify(x).length > 40_000) throw bad('Invalid document template'); return x }),
+    docDefaults: b.docDefaults === undefined ? undefined : (() => { const d = b.docDefaults; if (!isRec(d) || Object.keys(d).length > 20 || Object.entries(d).some(([k, v]) => k.length > 30 || typeof v !== 'string' || v.length > 60)) throw bad('Invalid document defaults'); return d })(),
     logo: imageUrl(b.logo, 300_000) })
 }
 const PROFILE_KEYS = ['state', 'displayName', 'intro', 'description', 'cover', 'gallery', 'address', 'phone', 'whatsapp', 'website', 'instagram', 'facebook', 'otherLinks', 'countryCode', 'country', 'region', 'city', 'lat', 'lng', 'placeId', 'slug', 'previousSlugs', 'dentist', 'openingHours', 'closures', 'publishedAt'] as const
