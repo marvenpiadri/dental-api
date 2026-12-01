@@ -12,6 +12,7 @@
     "migrate": "node --env-file=.dev.vars tools/migrate.ts",
     "set-password": "node --env-file=.dev.vars tools/set-password.ts",
     "test:unit": "vitest run tests/*.unit.test.ts",
+    "seed-dev": "node --env-file=.dev.vars tools/seed-dev.ts",
     "create-clinic": "node --env-file=.dev.vars tools/create-clinic.ts",
     "verify-backup": "node tools/verify-backup.ts",
     "r2-smoke": "node --env-file=.dev.vars tools/r2-smoke.ts"

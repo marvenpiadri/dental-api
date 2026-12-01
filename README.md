@@ -44,3 +44,7 @@ Passwords are stored only as salted, peppered hashes. To get into any clinic acc
 ## Tests
 
 `npm test` runs everything. `*.unit.test.ts` need no database; `*.pg.test.ts` run on a REAL PostgreSQL: a throwaway embedded PostgreSQL is started automatically (as user `pgtest` when run as root), or set `TEST_DATABASE_URL` to a local PostgreSQL / Neon scratch branch (role with CREATEDB; each test file creates and drops its own database). `npm run test:unit` runs the unit tests only.
+
+## Development demo data
+
+`SEED_DEV=yes npm run seed-dev -- <clinic-id>` adds 2 dentists, 2 chairs, 4 patients and 4 upcoming appointments to an existing clinic (create one with `npm run create-clinic`). It uses fixed ids and skips rows that exist, so running it twice adds nothing. It refuses without `SEED_DEV=yes` or when `ENVIRONMENT=production`; the Worker never imports it and deploy never runs it.
