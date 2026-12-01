@@ -38,6 +38,11 @@ describe('clinic settings and profile', () => {
     expect((await put(2, { docTemplates: Array.from({ length: 31 }, (_, i) => ({ id: `t${i}` })) })).status).toBe(400)
     expect((await put(2, { docDefaults: { invoice: 5 } })).status).toBe(400)
     expect((await put(2, { docDefaults: ['x'] })).status).toBe(400)
+    expect((await put(2, { prefs: { reminderDays: 2 }, waTemplates: { reminder: 'Hello' }, hiddenPages: ['rx'] })).status).toBe(200)
+    const d = await h.json(await h.call('recA', 'GET', '/v1/clinic')); expect(d.settings.prefs.reminderDays).toBe(2); expect(d.settings.hiddenPages).toEqual(['rx'])
+    expect((await put(3, { prefs: 'x' })).status).toBe(400)
+    expect((await put(3, { waTemplates: { reminder: 5 } })).status).toBe(400)
+    expect((await put(3, { hiddenPages: [1] })).status).toBe(400)
   })
 })
 

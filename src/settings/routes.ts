@@ -23,7 +23,7 @@ const day = (v: unknown) => { if (typeof v !== 'string' || !/^\d{4}-\d\d-\d\d$/.
 export const clean = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined))
 export const noExtra = (b: Record<string, unknown>, keys: readonly string[]) => { for (const k of Object.keys(b)) if (!keys.includes(k)) throw bad(`Unknown field "${k}"`) }
 
-const SETTINGS_KEYS = ['legalName', 'taxId', 'bank', 'invoiceNote', 'paymentDays', 'address', 'phone', 'email', 'website', 'countryCode', 'city', 'postalCode', 'hours', 'payerTypes', 'payers', 'customProviders', 'docTemplates', 'docDefaults', 'logo'] as const
+const SETTINGS_KEYS = ['legalName', 'taxId', 'bank', 'invoiceNote', 'paymentDays', 'address', 'phone', 'email', 'website', 'countryCode', 'city', 'postalCode', 'hours', 'payerTypes', 'payers', 'customProviders', 'docTemplates', 'docDefaults', 'prefs', 'waTemplates', 'hiddenPages', 'logo'] as const
 export function settingsIn(b: Record<string, unknown>) {
   noExtra(b, SETTINGS_KEYS)
   const pd = b.paymentDays; if (pd !== undefined && (!Number.isInteger(pd) || (pd as number) < 0 || (pd as number) > 365)) throw bad('paymentDays must be 0-365')
@@ -37,6 +37,10 @@ export function settingsIn(b: Record<string, unknown>) {
     // shortcut: templates are stored as the app wrote them (the app normalizes on read); only their size and shape are checked here. Upgrade to a table if clinics need more than 30 or per-template history.
     docTemplates: list(b.docTemplates, 30, (x) => { if (!isRec(x) || typeof x.id !== 'string' || x.id.length > 60 || JSON.stringify(x).length > 40_000) throw bad('Invalid document template'); return x }),
     docDefaults: b.docDefaults === undefined ? undefined : (() => { const d = b.docDefaults; if (!isRec(d) || Object.keys(d).length > 20 || Object.entries(d).some(([k, v]) => k.length > 30 || typeof v !== 'string' || v.length > 60)) throw bad('Invalid document defaults'); return d })(),
+    // shortcut: the app normalizes these on read (defaults for anything missing or unknown); here only shape and size are checked.
+    prefs: b.prefs === undefined ? undefined : (() => { if (!isRec(b.prefs) || JSON.stringify(b.prefs).length > 4000) throw bad('Invalid preferences'); return b.prefs })(),
+    waTemplates: b.waTemplates === undefined ? undefined : (() => { const w = b.waTemplates; if (!isRec(w) || Object.keys(w).length > 20 || Object.entries(w).some(([k, v]) => k.length > 30 || typeof v !== 'string' || v.length > 1000)) throw bad('Invalid message templates'); return w })(),
+    hiddenPages: list(b.hiddenPages, 50, (x) => { if (typeof x !== 'string' || x.length > 40) throw bad(); return x }),
     logo: imageUrl(b.logo, 300_000) })
 }
 const PROFILE_KEYS = ['state', 'displayName', 'intro', 'description', 'cover', 'gallery', 'address', 'phone', 'whatsapp', 'website', 'instagram', 'facebook', 'otherLinks', 'countryCode', 'country', 'region', 'city', 'lat', 'lng', 'placeId', 'slug', 'previousSlugs', 'dentist', 'openingHours', 'closures', 'publishedAt'] as const
