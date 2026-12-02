@@ -1,0 +1,72 @@
+{
+ "toothSelection": "implant",
+ "pulpDx": "normal",
+ "pulpLatin": "none",
+ "apicalDx": "normal",
+ "endoResection": false,
+ "resorptionType": "none",
+ "periImplant": "peri-implantitis-moderate",
+ "mods": [],
+ "periapicalType": "none",
+ "endo": "none",
+ "caries": [],
+ "cariesActiveDepth": 2,
+ "cariesSeverity": {},
+ "fillingMaterial": "none",
+ "fillingSurfaces": [],
+ "fillingSurfaceMaterials": {},
+ "fissureSealing": false,
+ "calculus": false,
+ "contactMesial": false,
+ "contactDistal": false,
+ "wearEdge": "none",
+ "wearCervical": "none",
+ "discoloration": "none",
+ "orthoAppliance": "none",
+ "orthoDrift": "none",
+ "orthoVertical": "none",
+ "orthoRotation": false,
+ "brokenMesial": false,
+ "brokenIncisal": false,
+ "brokenDistal": false,
+ "brokenRoot1": false,
+ "brokenRoot2": false,
+ "brokenRoot3": false,
+ "rootWork1": false,
+ "rootWork2": false,
+ "rootWork3": false,
+ "extractionWound": false,
+ "extractionPlan": false,
+ "parapulpalPin": false,
+ "crownReplace": false,
+ "crownNeeded": false,
+ "missingClosed": false,
+ "bridgePillar": false,
+ "prosthesis": "none",
+ "mobility": "none",
+ "toothSubstrate": "natural",
+ "restorationType": "none",
+ "restorationMaterial": "none",
+ "crownLeakage": false,
+ "rootCaries": "none",
+ "radiographicDepth": {},
+ "fillingDefect": {},
+ "perio": {
+  "pd": {
+   "MB": 4
+  },
+  "gm": {
+   "MB": 1
+  },
+  "bop": [
+   "MB"
+  ],
+  "sup": []
+ },
+ "mpi": {
+  "buccal": 2
+ },
+ "mbi": {
+  "mesial": 3
+ }
+}
