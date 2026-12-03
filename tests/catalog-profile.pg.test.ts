@@ -96,16 +96,3 @@ describe('disabling an option never erases it from clinics', () => {
     expect((await put(d.profile, { ...d.selections, services: [...d.selections.services, { id: 'my_made_up_service' }] })).status).toBe(400)
   })
 })
-
-describe('migration 0017 on legacy profiles', () => {
-  it('maps language codes, drops free-text lists, moves address and phone into the profile', async () => {
-    const sql = (await import('node:fs')).readFileSync('db/migrations/0017_catalog_profile.sql', 'utf8'); const tail = sql.slice(sql.indexOf('-- Older profiles'))
-    const cid = crypto.randomUUID()
-    await h.db.run('INSERT INTO clinic (id, name, created_at) VALUES ($1, $2, now())', [cid, 'Legacy'])
-    await h.db.run('INSERT INTO clinic_settings (clinic_id, profile, settings, updated_at) VALUES ($1, $2::jsonb, $3::jsonb, now())', [cid, JSON.stringify({ state: 'draft', languages: ['fr', 'klingon'], services: ['x'], specialties: ['y'] }), JSON.stringify({ address: '1 Old St', phone: '+2126' })])
-    await h.db.run(tail, [])
-    const [r] = await h.db.rows<{ profile: Record<string, unknown> }>('SELECT profile FROM clinic_settings WHERE clinic_id = $1', [cid])
-    expect(r.profile).toEqual({ state: 'draft', address: '1 Old St', phone: '+2126' })
-    expect((await h.db.rows<{ item_id: string }>('SELECT item_id FROM clinic_catalog_item WHERE clinic_id = $1', [cid])).map((x) => x.item_id)).toEqual(['fr'])
-  })
-})

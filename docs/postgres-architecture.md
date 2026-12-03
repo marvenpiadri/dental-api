@@ -170,3 +170,9 @@ Known limit: search with `LIKE '%x%'` across name, phone and number cannot use t
 - `POST /v1/public/signup` creates a clinic whose owner is suspended with reason `pending_approval`: the owner cannot sign in (a correct password gets a 403 `pending_approval`) and nothing is listed publicly. At most 20 sign-ups per hour and 200 pending in total.
 - Operator: `POST /v1/admin/clinics/:id/approve` opens the account and adds a 14-day subscription starting today. `DELETE /v1/admin/clinics/:id?confirm=<clinic name>` removes the clinic and everything it owns through `purge_clinic()`, after the stored files are deleted. Append-only tables can be deleted from only inside that function (owner role plus a transaction-local flag); the runtime role still cannot delete history directly.
 - Not enforced: an expired trial does not lock the account by itself; the operator list shows the subscription status and deletion is manual.
+
+## Schema squash (2 Dec 2026)
+
+Nothing was in production yet, so the 18 incremental migrations were replaced by three files: `db/migrations/0001_schema.sql` (every table, constraint, index, function and trigger, grouped by area), `0002_catalog.sql` (the fixed catalog rows) and `0003_access.sql` (the Data API roles get nothing; `dontalist_rt` gets data changes only). The old files stay in git history. The result was checked against the old chain by introspecting both databases (tables, columns, types, defaults, constraints, indexes, triggers, functions): identical. Privileges match too, except that the unused role `dontalist_app` is no longer granted anything.
+
+A Neon database that already ran the old files records 18 names that no longer exist, so reset it once before the first deploy (owner action, destroys its data): drop and recreate the `dontalist` database, then run `tools/migrate.ts`. From here on, add schema changes as new files (`0004_...`), never by editing these three.

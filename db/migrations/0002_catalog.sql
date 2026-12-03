@@ -1,38 +1,5 @@
--- 0017 catalog and structured public profile.
--- Specialties, services and languages are a fixed catalog with stable ids and FR/AR/EN labels. Clinics reference ids; they never type options.
--- Disabling an option (active = false) hides it from new choices but keeps every clinic's existing selection, so nothing is erased silently.
-CREATE TABLE catalog_item (
-  id          text PRIMARY KEY CHECK (id ~ '^[a-z][a-z0-9_]{1,59}$'),
-  kind        text NOT NULL CHECK (kind IN ('specialty', 'service', 'language')),
-  parent_id   text,
-  parent_kind text GENERATED ALWAYS AS (CASE WHEN parent_id IS NULL THEN NULL ELSE 'specialty' END) STORED,
-  labels      jsonb NOT NULL CHECK (jsonb_typeof(labels) = 'object' AND labels ? 'en' AND labels ? 'fr' AND labels ? 'ar'),
-  active      boolean NOT NULL DEFAULT true,
-  position    integer NOT NULL DEFAULT 0,
-  created_at  timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (id, kind),
-  FOREIGN KEY (parent_id, parent_kind) REFERENCES catalog_item (id, kind),
-  CHECK (parent_id IS NULL OR kind = 'service')
-);
-CREATE INDEX ix_catalog_kind ON catalog_item (kind, position, id);
-
--- What a clinic selected. A service may carry its own short description and an optional price range; a specialty or language is just a reference.
-CREATE TABLE clinic_catalog_item (
-  clinic_id   uuid NOT NULL REFERENCES clinic (id),
-  item_id     text NOT NULL REFERENCES catalog_item (id),
-  description text CHECK (length(description) <= 300),
-  price_from  numeric(12, 2) CHECK (price_from >= 0),
-  price_to    numeric(12, 2),
-  visible     boolean NOT NULL DEFAULT true,
-  position    integer NOT NULL DEFAULT 0,
-  PRIMARY KEY (clinic_id, item_id),
-  CHECK (price_to IS NULL OR (price_from IS NOT NULL AND price_to >= price_from))
-);
-CREATE INDEX ix_clinic_catalog_item ON clinic_catalog_item (item_id, clinic_id);
-
--- Public address lookups: by slug, and by an old slug that now redirects.
-CREATE INDEX ix_clinic_profile_slug ON clinic_settings ((profile ->> 'slug'));
-CREATE INDEX ix_clinic_profile_previous_slugs ON clinic_settings USING gin ((profile -> 'previousSlugs'));
+-- Reference data: the fixed catalog of specialties, services and languages (stable ids, EN/FR/AR labels). Clinics reference these ids; they never type options.
+-- Disabling an option (active = false) hides it from new choices but keeps every clinic's existing selection.
 
 INSERT INTO catalog_item (id, kind, parent_id, labels, position) VALUES
 ('general_dentistry', 'specialty', NULL, '{"en": "General dentistry", "fr": "Dentisterie générale", "ar": "طب الأسنان العام"}'::jsonb, 10),
@@ -83,12 +50,3 @@ INSERT INTO catalog_item (id, kind, parent_id, labels, position) VALUES
 ('ar', 'language', NULL, '{"en": "Arabic", "fr": "Arabe", "ar": "العربية"}'::jsonb, 20),
 ('en', 'language', NULL, '{"en": "English", "fr": "Anglais", "ar": "الإنجليزية"}'::jsonb, 30),
 ('es', 'language', NULL, '{"en": "Spanish", "fr": "Espagnol", "ar": "الإسبانية"}'::jsonb, 40);
-
--- Older profiles kept free-text lists and the address in settings. Language codes that match the catalog become selections; free-text specialties and services cannot be mapped and are dropped. Address and phone move into the profile.
-INSERT INTO clinic_catalog_item (clinic_id, item_id, position)
-SELECT s.clinic_id, l.code, 0 FROM clinic_settings s CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(s.profile -> 'languages') = 'array' THEN s.profile -> 'languages' ELSE '[]'::jsonb END) AS l(code)
-WHERE EXISTS (SELECT 1 FROM catalog_item i WHERE i.id = l.code AND i.kind = 'language') ON CONFLICT DO NOTHING;
-UPDATE clinic_settings SET profile = (profile - 'languages' - 'services' - 'specialties')
-  || CASE WHEN profile ? 'address' OR coalesce(settings ->> 'address', '') = '' THEN '{}'::jsonb ELSE jsonb_build_object('address', settings ->> 'address') END
-  || CASE WHEN profile ? 'phone' OR coalesce(settings ->> 'phone', '') = '' THEN '{}'::jsonb ELSE jsonb_build_object('phone', settings ->> 'phone') END
-WHERE profile <> '{}'::jsonb;

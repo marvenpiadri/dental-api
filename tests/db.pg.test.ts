@@ -19,8 +19,8 @@ const mk = (name: string) => createClinic(db, testPasswords(), { clinicName: nam
 describe('migrations', () => {
   it('are idempotent and record checksums; a changed applied file is refused', async () => {
     expect(await migrate(url)).toEqual([])
-    const dir = mkdtempSync(join(tmpdir(), 'mig-')); copyFileSync('db/migrations/0001_identity.sql', join(dir, '0001_identity.sql'))
-    writeFileSync(join(dir, '0001_identity.sql'), '-- edited\n' + (await import('node:fs')).readFileSync('db/migrations/0001_identity.sql', 'utf8'))
+    const dir = mkdtempSync(join(tmpdir(), 'mig-')); copyFileSync('db/migrations/0001_schema.sql', join(dir, '0001_schema.sql'))
+    writeFileSync(join(dir, '0001_schema.sql'), '-- edited\n' + (await import('node:fs')).readFileSync('db/migrations/0001_schema.sql', 'utf8'))
     await expect(migrate(url, dir)).rejects.toThrow(/changed after it was applied/)
   })
   it('a failing migration rolls back completely', async () => {
