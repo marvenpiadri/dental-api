@@ -24,6 +24,11 @@ describe('GET /health/ready', () => {
   it('reports database:false, not a generic 503, when the database factory throws (DATABASE_URL missing)', async () => {
     const app = createApp({ db: () => { throw new Error('database connection string is not configured') }, passwords: () => httpPasswordService({ url: 'https://pw.test', secret: 'x'.repeat(40) }) })
     const r = await app.request('/health/ready', {}, env)
-    expect(r.status).toBe(503); expect(await r.json()).toEqual({ ok: false, database: false, passwordService: true, files: false })
+    expect(r.status).toBe(503); expect(await r.json()).toEqual({ ok: false, database: false, databaseError: 'not_configured', passwordService: true, files: false })
+  })
+  it('names only a coarse reason for a database failure', async () => {
+    const app = createApp({ db: () => ({ rows: async () => { throw Object.assign(new Error('password authentication failed for user x'), { code: '28P01' }) }, run: async () => {}, tx: async () => { throw new Error('unused') } }) as never, passwords: () => httpPasswordService({}) })
+    const r = await app.request('/health/ready', {}, env), t = await r.text()
+    expect(JSON.parse(t).databaseError).toBe('28P01'); expect(t).not.toContain('password authentication')
   })
 })

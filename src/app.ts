@@ -30,10 +30,13 @@ export function createApp(deps: Deps = { db: (env) => pgDb(env.DATABASE_URL ?? '
   app.get('/health', (c) => c.json({ ok: true, service: 'dontalist-api' }))
   // Is this deployment able to serve sign-in? Only booleans: which dependency is configured and whether the database answers. No values, no errors.
   app.get('/health/ready', async (c) => {
-    const database = await (async () => c.get('db').rows('SELECT 1'))().then(() => true, () => false) // the factory throws synchronously when DATABASE_URL is missing
+    // Only a coarse reason, never a message: 'not_configured' (no DATABASE_URL), or the driver/network error code (28P01 bad password, ENOTFOUND, ETIMEDOUT, ...).
+    let databaseError: string | undefined
+    try { await c.get('db').rows('SELECT 1') } catch (e) { const code = (e as { code?: unknown; cause?: { code?: unknown } }); databaseError = /not configured/.test(e instanceof Error ? e.message : '') ? 'not_configured' : String(code.code ?? code.cause?.code ?? /^(\w{5}):/.exec(e instanceof Error ? e.message : '')?.[1] ?? 'unknown').slice(0, 24) }
+    const database = databaseError === undefined
     const passwordService = c.get('passwords') !== unconfiguredPasswords, files = c.get('files') !== unconfiguredStore
     const ok = database && passwordService
-    return c.json({ ok, database, passwordService, files }, ok ? 200 : 503)
+    return c.json({ ok, database, ...(databaseError ? { databaseError } : {}), passwordService, files }, ok ? 200 : 503)
   })
   app.route('/v1/auth', authRoutes)
   app.route('/v1/staff', teamRoutes)
