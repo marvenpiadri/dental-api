@@ -30,7 +30,7 @@ export function createApp(deps: Deps = { db: (env) => pgDb(env.DATABASE_URL ?? '
   app.get('/health', (c) => c.json({ ok: true, service: 'dontalist-api' }))
   // Is this deployment able to serve sign-in? Only booleans: which dependency is configured and whether the database answers. No values, no errors.
   app.get('/health/ready', async (c) => {
-    const database = await c.get('db').rows('SELECT 1').then(() => true, () => false)
+    const database = await (async () => c.get('db').rows('SELECT 1'))().then(() => true, () => false) // the factory throws synchronously when DATABASE_URL is missing
     const passwordService = c.get('passwords') !== unconfiguredPasswords, files = c.get('files') !== unconfiguredStore
     const ok = database && passwordService
     return c.json({ ok, database, passwordService, files }, ok ? 200 : 503)
