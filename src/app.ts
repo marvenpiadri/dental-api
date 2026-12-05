@@ -18,8 +18,8 @@ import { reportRoutes } from './reports/routes'
 import { publicRoutes } from './public/routes'
 import { adminRoutes } from './admin/routes'
 import { pgDb } from './db/client'
-import { s3Store } from './files/store'
-import { httpPasswordService } from './auth/password-service'
+import { s3Store, unconfiguredStore } from './files/store'
+import { httpPasswordService, unconfiguredPasswords } from './auth/password-service'
 import { ApiError, fail } from './http/errors'
 import { base, security } from './http/middleware'
 import type { AppEnv, Deps } from './http/context'
@@ -28,6 +28,13 @@ export function createApp(deps: Deps = { db: (env) => pgDb(env.DATABASE_URL ?? '
   const app = new Hono<AppEnv>()
   app.use('*', base(deps), ...security)
   app.get('/health', (c) => c.json({ ok: true, service: 'dontalist-api' }))
+  // Is this deployment able to serve sign-in? Only booleans: which dependency is configured and whether the database answers. No values, no errors.
+  app.get('/health/ready', async (c) => {
+    const database = await c.get('db').rows('SELECT 1').then(() => true, () => false)
+    const passwordService = c.get('passwords') !== unconfiguredPasswords, files = c.get('files') !== unconfiguredStore
+    const ok = database && passwordService
+    return c.json({ ok, database, passwordService, files }, ok ? 200 : 503)
+  })
   app.route('/v1/auth', authRoutes)
   app.route('/v1/staff', teamRoutes)
   app.route('/v1/patients', mergeRoutes) // before patientRoutes: '/duplicate-check' must not be read as an :id
