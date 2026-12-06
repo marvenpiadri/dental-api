@@ -1,3 +1,4 @@
+import { unseal } from '../lib/seal'
 import { Hono } from 'hono'
 import { createMiddleware } from 'hono/factory'
 import { ApiError, fail } from '../http/errors'
@@ -134,13 +135,17 @@ const TRIAL_DAYS = 14
 adminRoutes.post('/clinics/:id/approve', async (c) => {
   const id = c.req.param('id'); if (!isUuid(id)) throw new ApiError(404, 'not_found', 'Not found')
   const now = c.get('now'), today = new Date(now).toISOString().slice(0, 10), end = new Date(now + (TRIAL_DAYS - 1) * 86_400_000).toISOString().slice(0, 10)
+  let password: string | undefined
   await c.get('db').tx(async (q) => {
     const on = await q.rows('UPDATE staff SET suspended_at = NULL, suspended_reason = NULL, failed_logins = 0, locked_until = NULL WHERE clinic_id = $1 AND suspended_reason = $2 RETURNING id', [id, PENDING])
     if (!on.length) throw new ApiError(409, 'not_pending', 'This account is not waiting for approval')
     await q.run('INSERT INTO clinic_subscription (id, clinic_id, starts_on, ends_on, note, created_at) VALUES ($1, $2, $3, $4, $5, $6)', [newId(), id, today, end, `Free trial, ${TRIAL_DAYS} days`, toDb(now)])
     await audit(q, id, 'admin.clinic.approved', { startsOn: today, endsOn: end }, toDb(now))
+    // The sealed password leaves the database here: it is returned once, to the operator, and never stored again.
+    const [sc] = await q.rows<{ sealed: string }>('DELETE FROM signup_card WHERE clinic_id = $1 RETURNING sealed', [id]), k = c.env.SIGNUP_CARD_KEY
+    if (sc && k) password = await unseal(k, sc.sealed).catch(() => undefined)
   }).catch((e) => { throw e instanceof ExclusionError ? new ApiError(409, 'overlap', 'This period overlaps an existing one') : e })
-  return c.json({ startsOn: today, endsOn: end })
+  return c.json({ startsOn: today, endsOn: end, ...(password ? { password } : {}) })
 })
 
 // Removes a clinic and everything it owns, for good. The operator must type the clinic's name; the file bytes go first so nothing is orphaned in the bucket.

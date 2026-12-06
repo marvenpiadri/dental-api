@@ -14,6 +14,8 @@ export type Bindings = {
   PASSWORD_PEPPER?: string
   /** Operator token for /v1/admin (the owner of Dontalist, not a clinic user). Secret, 32+ characters. Unset or shorter: the admin API does not exist (404). */
   ADMIN_TOKEN?: string
+  /** Secret, 32+ characters. Encrypts the owner's password while a sign-up waits for approval (so the operator can print it once). Unset: no password is kept and the card omits it. */
+  SIGNUP_CARD_KEY?: string
   // Per-environment settings (wrangler.jsonc `vars`). Nothing here is hardcoded in code.
   APP_ORIGIN: string // e.g. https://dontalist.com
   API_ORIGIN: string // e.g. https://api.dontalist.com
