@@ -9,7 +9,6 @@ export type Bindings = {
   R2_SECRET_ACCESS_KEY?: string // secret
   /** Temporary Neon Function that hashes and verifies passwords (docs/password-service.md). Without both, sign-in fails closed. */
   PASSWORD_SERVICE_URL?: string
-  PASSWORD_SERVICE_SECRET?: string // secret, 32+ characters, the same value as the function's HASH_SECRET
   /** Only to verify LEGACY `pbkdf2$` hashes until they have all been upgraded at login. Never used for new hashes. */
   PASSWORD_PEPPER?: string
   /** Operator token for /v1/admin (the owner of Dontalist, not a clinic user). Secret, 32+ characters. Unset or shorter: the admin API does not exist (404). */

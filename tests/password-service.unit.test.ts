@@ -1,14 +1,10 @@
-// UNIT tier (no database): the deployed password-service handler, real Argon2id, real HMAC check.
+// UNIT tier (no database): the deployed password-service handler, real Argon2id. The service is deliberately open (no secret).
 import { describe, it, expect } from 'vitest'
-import { createHmac } from 'node:crypto'
 import { handle, ARGON2 } from '../password-service/src/handler'
 
-const SECRET = 'unit-secret-unit-secret-unit-secret-01'
-const NOW = 1_800_000_000_000
-const call = (path: string, body: unknown, o: { secret?: string; ts?: number; method?: string; raw?: string; sig?: string; env?: { HASH_SECRET?: string } } = {}) => {
-  const text = o.raw ?? JSON.stringify(body), ts = o.ts ?? NOW, method = o.method ?? 'POST'
-  const sig = o.sig ?? createHmac('sha256', o.secret ?? SECRET).update(`${ts}.${method}.${path}.${text}`).digest('hex')
-  return handle(new Request(`https://svc.test${path}`, { method, body: method === 'POST' ? text : undefined, headers: { 'x-dl-timestamp': String(ts), 'x-dl-signature': sig, 'content-type': 'application/json' } }), o.env ?? { HASH_SECRET: SECRET }, NOW)
+const call = (path: string, body: unknown, o: { method?: string; raw?: string } = {}) => {
+  const method = o.method ?? 'POST'
+  return handle(new Request(`https://svc.test${path}`, { method, body: method === 'POST' ? (o.raw ?? JSON.stringify(body)) : undefined, headers: { 'content-type': 'application/json' } }))
 }
 const hashOf = async (password: string) => ((await (await call('/hash', { password })).json()) as any).hash as string
 
@@ -27,17 +23,9 @@ describe('password service', () => {
       const r = await call('/verify', { password: 'x', hash }); expect(r.status).toBe(200); expect(((await r.json()) as any).valid).toBe(false)
     }
   })
-  it('rejects missing, wrong, stale, future, malformed and reused signatures with one identical 401', async () => {
-    const body = { password: 'pw-pw-pw-pw' }
-    const cases = [call('/hash', body, { secret: 'another-secret-another-secret-another!' }), call('/hash', body, { ts: NOW - 31_000 }), call('/hash', body, { ts: NOW + 31_000 }), call('/hash', body, { sig: 'zz' }), call('/hash', body, { sig: '0'.repeat(64) })]
-    for (const r of await Promise.all(cases)) { expect(r.status).toBe(401); expect(await r.json()).toEqual({ error: 'unauthorized' }) }
-    const text = JSON.stringify({ password: 'replayed-pw-1' }), once = await call('/hash', null, { raw: text }), twice = await call('/hash', null, { raw: text })
-    expect(once.status).toBe(200); expect(twice.status).toBe(401)
-  })
-  it('a signature is bound to the path and the body', async () => {
-    const text = JSON.stringify({ password: 'bound-pw-1', hash: 'x' }), sig = createHmac('sha256', SECRET).update(`${NOW}.POST./hash.${text}`).digest('hex')
-    expect((await call('/verify', null, { raw: text, sig })).status).toBe(401)
-    expect((await call('/hash', null, { raw: text.replace('bound', 'other'), sig })).status).toBe(401)
+  it('needs no secret or signature: any caller with the URL gets an answer', async () => {
+    const r = await handle(new Request('https://svc.test/hash', { method: 'POST', body: JSON.stringify({ password: 'open-pw-1234' }) }))
+    expect(r.status).toBe(200); expect(((await r.json()) as any).hash).toMatch(/^\$argon2id\$/)
   })
   it('only POST /hash and POST /verify exist', async () => {
     expect((await call('/hash', null, { method: 'GET' })).status).toBe(404); expect((await call('/admin', {})).status).toBe(404); expect((await call('/', {})).status).toBe(404)
@@ -48,9 +36,6 @@ describe('password service', () => {
     expect((await call('/verify', { password: 'x' })).status).toBe(400); expect((await call('/verify', { password: 'x', hash: 'h'.repeat(301) })).status).toBe(400)
     expect((await call('/hash', { password: 'x'.repeat(3000) })).status).toBe(413)
     expect((await call('/hash', { password: 'x'.repeat(512) })).status).toBe(200) // the limit itself is allowed, not silently truncated
-  })
-  it('fails closed when the secret is missing or too short', async () => {
-    for (const env of [{}, { HASH_SECRET: 'short' }]) expect((await call('/hash', { password: 'pw-pw-pw-pw' }, { env })).status).toBe(503)
   })
   it('never echoes the password or hash in any answer', async () => {
     const pw = 'very-secret-pw-1234'; const h = await hashOf(pw)

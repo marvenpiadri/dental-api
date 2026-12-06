@@ -100,8 +100,7 @@ function appWith(svc?: Parameters<typeof testPasswords>[0], opts: { pepper?: str
   return { calls, send, login: (email: string, password = PW) => send('/v1/auth/login', { email, password }) }
 }
 import { handle } from '../password-service/src/handler'
-import { SERVICE_SECRET } from './pg/harness'
-const testPasswordsFetch = (u: string, i: RequestInit) => handle(new Request(u, i), { HASH_SECRET: SERVICE_SECRET })
+const testPasswordsFetch = (u: string, i: RequestInit) => handle(new Request(u, i))
 
 describe('password service: legacy hashes', () => {
   it('logs a legacy user in and upgrades the hash to Argon2id; later logins use the new hash', async () => {
@@ -157,10 +156,6 @@ describe('password service: availability fails closed, never as a wrong password
   it('no service configured: Argon2id accounts cannot sign in, change passwords or be created', async () => {
     await user('nocfg@x.test'); const a = appWith(undefined, { unconfigured: true })
     expect((await a.login('nocfg@x.test')).status).toBe(503)
-  })
-  it('a service that rejects our signature (wrong secret) is an outage, not an auth result', async () => {
-    await user('forged@x.test'); const a = appWith({ fetch: (u: any, i: any) => handle(new Request(u, i), { HASH_SECRET: 'a-different-secret-a-different-secret!' }) })
-    expect((await a.login('forged@x.test')).status).toBe(503)
   })
 })
 

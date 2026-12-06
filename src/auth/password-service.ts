@@ -17,18 +17,14 @@ const unavailable = () => new ApiError(503, 'password_service_unavailable', 'Sig
 /** Used when no service is configured: everything fails closed. */
 export const unconfiguredPasswords: PasswordService = { hash: async () => { throw unavailable() }, verify: async () => { throw unavailable() } }
 
-const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('')
-
-export function httpPasswordService(o: { url?: string; secret?: string; timeoutMs?: number; fetch?: typeof fetch; now?: () => number }): PasswordService {
-  if (!o.url || !o.secret || o.secret.length < 32) return unconfiguredPasswords
-  const base = o.url.replace(/\/+$/, ''), f = o.fetch ?? fetch, now = o.now ?? Date.now
-  const key = crypto.subtle.importKey('raw', new TextEncoder().encode(o.secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+export function httpPasswordService(o: { url?: string; timeoutMs?: number; fetch?: typeof fetch }): PasswordService {
+  if (!o.url) return unconfiguredPasswords
+  const base = o.url.replace(/\/+$/, ''), f = o.fetch ?? fetch
   async function call(path: '/hash' | '/verify', payload: object): Promise<Record<string, unknown>> {
-    const body = JSON.stringify(payload), ts = String(now())
-    const sig = hex(await crypto.subtle.sign('HMAC', await key, new TextEncoder().encode(`${ts}.POST.${path}.${body}`)))
+    const body = JSON.stringify(payload)
     let res: Response
     try {
-      res = await f(`${base}${path}`, { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-dl-timestamp': ts, 'x-dl-signature': sig }, signal: AbortSignal.timeout(o.timeoutMs ?? 5000) })
+      res = await f(`${base}${path}`, { method: 'POST', body, headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(o.timeoutMs ?? 5000) })
     } catch { throw unavailable() } // timeout, DNS, TLS, connection reset: the service is not answering
     if (!res.ok) { console.error('password service answered', res.status); throw unavailable() } // status only: never the body
     try { return (await res.json()) as Record<string, unknown> } catch { throw unavailable() }
