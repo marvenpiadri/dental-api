@@ -9,6 +9,6 @@ export default {
   // Hourly (wrangler.jsonc triggers): delete abandoned uploads and replaced/removed pictures from the bucket.
   async scheduled(_event: ScheduledController, env: Bindings, ctx: ExecutionContext) {
     const db = pgDb(env.DATABASE_URL ?? '')
-    ctx.waitUntil(purgeFiles(db, s3Store(env), Date.now()).then(() => db.run("DELETE FROM signup_card WHERE created_at < now() - interval '30 days'")).finally(() => db.end()))
+    ctx.waitUntil(purgeFiles(db, s3Store(env), Date.now()).finally(() => db.end()))
   },
 }

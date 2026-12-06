@@ -43,25 +43,3 @@ describe('trial sign-up', () => {
   })
 })
 
-
-describe('sign-up card (password kept sealed only until approval)', () => {
-  let h: Awaited<ReturnType<typeof harness>> // its own database: the earlier flood test fills the pending cap
-  beforeAll(async () => { h = await harness() }); afterAll(async () => { await h.drop() })
-  const kenv = { ...env, SIGNUP_CARD_KEY: 'card-key-card-key-card-key-0123456789' }
-  const p = (path: string, b: unknown) => h.app.request(path, { method: 'POST', headers: H, body: JSON.stringify(b) }, kenv)
-  const adm = (path: string, e = kenv) => h.app.request('/v1/admin' + path, { method: 'POST', headers: { ...H, 'x-dontalist-admin': TOKEN } }, e)
-  it('returns the chosen password once at approval, never stores it in clear, and deletes it', async () => {
-    const pw = 'my chosen long password'
-    expect((await p('/v1/public/signup', { clinicName: 'Cabinet Card', ownerName: 'Dr Card', email: 'card@example.test', phone: '+212 600 000 003', password: pw })).status).toBe(201)
-    const [row] = await h.db.rows<{ id: string; sealed: string }>("SELECT c.id, s.sealed FROM clinic c JOIN signup_card s ON s.clinic_id = c.id WHERE c.name = 'Cabinet Card'")
-    expect(row.sealed).not.toContain(pw)
-    const a = await h.json(await adm(`/clinics/${row.id}/approve`)); expect(a.password).toBe(pw)
-    expect(await h.db.rows('SELECT 1 FROM signup_card WHERE clinic_id = $1', [row.id])).toHaveLength(0)
-  })
-  it('keeps nothing and returns no password when the key is not configured', async () => {
-    expect((await h.app.request('/v1/public/signup', { method: 'POST', headers: H, body: JSON.stringify(form({ clinicName: 'Cabinet NoKey', email: 'nokey@example.test' })) }, env)).status).toBe(201)
-    const [row] = await h.db.rows<{ id: string }>("SELECT id FROM clinic WHERE name = 'Cabinet NoKey'")
-    expect(await h.db.rows('SELECT 1 FROM signup_card WHERE clinic_id = $1', [row.id])).toHaveLength(0)
-    expect((await h.json(await adm(`/clinics/${row.id}/approve`, env))).password).toBeUndefined()
-  })
-})

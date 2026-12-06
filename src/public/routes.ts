@@ -1,4 +1,3 @@
-import { seal } from '../lib/seal'
 import { Hono } from 'hono'
 import { ApiError, fail } from '../http/errors'
 import type { AppEnv } from '../http/context'
@@ -127,7 +126,6 @@ publicRoutes.post('/signup', async (c) => {
     await createClinic(db, c.get('passwords'), { clinicName, ownerEmail: email, ownerName, password }, now, async (q, clinicId) => {
       await q.run(`INSERT INTO clinic_settings (clinic_id, settings, settings_version, profile, profile_version, updated_at) VALUES ($1, '{}'::jsonb, 1, '{"state":"draft"}'::jsonb, 1, $2)`, [clinicId, toDb(now)])
       await q.run('UPDATE staff SET suspended_at = $1, suspended_reason = $2 WHERE clinic_id = $3', [toDb(now), PENDING, clinicId])
-      const k = c.env.SIGNUP_CARD_KEY; if (k && k.length >= 32) await q.run('INSERT INTO signup_card (clinic_id, sealed, created_at) VALUES ($1, $2, $3)', [clinicId, await seal(k, password), toDb(now)])
       await q.run('INSERT INTO audit_event (id, clinic_id, action, target_type, detail, created_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6)', [newId(), clinicId, 'signup', 'clinic', JSON.stringify({ phone }), toDb(now)])
     })
   } catch (e) {
