@@ -13,13 +13,16 @@ import { PENDING } from '../auth/routes'
 
 /**
  * Operator console API: the owner of Dontalist creates clinic accounts and public profiles by hand and records subscriptions. Clients can sign up for a trial (public/routes.ts) but nothing opens until the operator approves it here.
- * Guarded by the ADMIN_TOKEN secret (header x-dontalist-admin); without a 32+ character token the whole API answers 404.
+ * Guarded by the ADMIN_TOKEN secret (header x-dontalist-admin); without a password of 8+ characters the whole API answers 404. Every request counts against a per-address limit (ADMIN_LIMITER), so a guessable password cannot be tried at speed.
  */
 export const adminRoutes = new Hono<AppEnv>()
 adminRoutes.onError((e, c) => { if (e instanceof ApiError) return fail(c, e); throw e })
 adminRoutes.use('*', createMiddleware<AppEnv>(async (c, next) => {
   const t = c.env.ADMIN_TOKEN
-  if (!t || t.length < 32) return fail(c, new ApiError(404, 'not_found', 'Not found'))
+  if (!t || t.length < 8) return fail(c, new ApiError(404, 'not_found', 'Not found'))
+  // shortcut: without the binding there is no rate limit; set ADMIN_LIMITER (wrangler.jsonc) before choosing a short password.
+  const lim = c.env.ADMIN_LIMITER
+  if (lim && !(await lim.limit({ key: c.req.header('cf-connecting-ip') ?? 'unknown' })).success) return fail(c, new ApiError(429, 'rate_limited', 'Too many attempts, try again in a minute'))
   const [a, b] = await Promise.all([sha256Hex(c.req.header('x-dontalist-admin') ?? ''), sha256Hex(t)])
   let diff = 0; for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
   if (diff) return fail(c, new ApiError(401, 'unauthenticated', 'Operator token required'))

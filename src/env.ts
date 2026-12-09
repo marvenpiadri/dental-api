@@ -11,8 +11,10 @@ export type Bindings = {
   PASSWORD_SERVICE_URL?: string
   /** Only to verify LEGACY `pbkdf2$` hashes until they have all been upgraded at login. Never used for new hashes. */
   PASSWORD_PEPPER?: string
-  /** Operator token for /v1/admin (the owner of Dontalist, not a clinic user). Secret, 32+ characters. Unset or shorter: the admin API does not exist (404). */
+  /** Operator token for /v1/admin (the owner of Dontalist, not a clinic user). Secret, 8+ characters (a normal password). Unset or shorter: the admin API does not exist (404). */
   ADMIN_TOKEN?: string
+  /** Cloudflare rate-limit binding for /v1/admin (wrangler.jsonc `ratelimits`): 30 requests a minute per address. */
+  ADMIN_LIMITER?: { limit(o: { key: string }): Promise<{ success: boolean }> }
   // Per-environment settings (wrangler.jsonc `vars`). Nothing here is hardcoded in code.
   APP_ORIGIN: string // e.g. https://dontalist.com
   API_ORIGIN: string // e.g. https://api.dontalist.com

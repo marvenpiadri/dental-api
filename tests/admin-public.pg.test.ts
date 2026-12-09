@@ -28,6 +28,8 @@ describe('operator console access', () => {
   it('does not exist without a configured token, and refuses a wrong or missing one', async () => {
     expect((await admin('GET', '/clinics', undefined, TOKEN, { ...env, ADMIN_TOKEN: undefined })).status).toBe(404)
     expect((await admin('GET', '/clinics', undefined, TOKEN, { ...env, ADMIN_TOKEN: 'short' })).status).toBe(404)
+    expect((await admin('GET', '/clinics', undefined, 'eight888', { ...env, ADMIN_TOKEN: 'eight888' })).status).toBe(200)
+    expect((await admin('GET', '/clinics', undefined, TOKEN, { ...env, ADMIN_LIMITER: { limit: async () => ({ success: false }) } })).status).toBe(429)
     expect((await admin('GET', '/clinics', undefined, null)).status).toBe(401)
     expect((await admin('GET', '/clinics', undefined, TOKEN + 'x')).status).toBe(401)
     expect((await h.call('ownerA', 'GET', '/v1/admin/clinics')).status).toBe(404) // a clinic owner's session is not operator access (and the token is not set in the default test env)

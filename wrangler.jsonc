@@ -10,5 +10,6 @@
   // The database is reached with a plain `pg` connection: DATABASE_URL (Neon POOLED host, runtime role) is a Worker secret. No Hyperdrive.
   // Files live in the PRIVATE R2 bucket "dontalist", reached through its S3 API with signed URLs (docs/r2-storage.md). Secrets (R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY) and R2_ENDPOINT are set with `wrangler secret put`, never here.
   "vars": { "APP_ORIGIN": "https://app.dontalist.com", "API_ORIGIN": "https://api.dontalist.com", "R2_BUCKET": "dontalist" },
+  "ratelimits": [{ "name": "ADMIN_LIMITER", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } }],
   "triggers": { "crons": ["17 * * * *"] }
 }
