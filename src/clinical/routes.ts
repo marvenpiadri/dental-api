@@ -116,13 +116,15 @@ clinicalRoutes.post('/patients/:id/chart/restore', requires('clinical.void'), as
 clinicalRoutes.post('/patients/:id/exams', requires('clinical.create'), async (c) => {
   const p = c.get('principal'), b = await body(c), pid = c.req.param('id'), dentistId = b.dentistId === undefined || b.dentistId === null ? null : String(b.dentistId)
   if (dentistId && !isUuid(dentistId)) throw bad()
+  if (b.kind !== undefined && b.kind !== null && b.kind !== 'screening' && b.kind !== 'baseline' && b.kind !== 'review') throw bad('kind must be screening, baseline or review')
+  const kind = (b.kind ?? null) as string | null
   const id = newId(), now = c.get('now')
   await c.get('db').tx(async (db) => {
     await ownPatient(db, p.clinicId, pid)
     if (dentistId && !(await db.rows('SELECT 1 FROM dentist_profile WHERE id = $1 AND clinic_id = $2', [dentistId, p.clinicId])).length) throw notFound()
     const cur = await loadChart(db, p.clinicId, pid); if (!cur) throw new ApiError(422, 'no_chart', 'Create the chart before recording an examination')
-    await db.run('INSERT INTO exam (id, clinic_id, patient_id, at, dentist_id, note, chart, payload_version, created_by, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)',
-      [id, p.clinicId, pid, toDb(b.at === undefined ? now : instant(b.at)), dentistId, str(b.note, 4000), JSON.stringify(cur.chart), cur.chart.version, p.staffId, toDb(now)])
+    await db.run('INSERT INTO exam (id, clinic_id, patient_id, at, dentist_id, note, chart, payload_version, created_by, created_at, kind) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11)',
+      [id, p.clinicId, pid, toDb(b.at === undefined ? now : instant(b.at)), dentistId, str(b.note, 4000), JSON.stringify(cur.chart), cur.chart.version, p.staffId, toDb(now), kind])
   })
   return c.json({ id }, 201)
 })
@@ -136,15 +138,15 @@ clinicalRoutes.get('/patients/:id/exams', requires('clinical.view'), async (c) =
   if (cur) { args.push(cur[0], cur[1]); after = `AND (at, id) ${asc ? '>' : '<'} ($3::timestamptz, $4::uuid)` }
   args.push(limit + 1)
   const dir = asc ? 'ASC' : 'DESC'
-  const rows = await c.get('db').rows(`SELECT id, at, dentist_id, note, payload_version, voided_at, void_reason${withCharts ? ', chart' : ''} FROM exam WHERE clinic_id = $1 AND patient_id = $2 ${after} ORDER BY at ${dir}, id ${dir} LIMIT $${args.length}`, args)
+  const rows = await c.get('db').rows(`SELECT id, at, dentist_id, note, kind, payload_version, voided_at, void_reason${withCharts ? ', chart' : ''} FROM exam WHERE clinic_id = $1 AND patient_id = $2 ${after} ORDER BY at ${dir}, id ${dir} LIMIT $${args.length}`, args)
   const r = page(rows, limit, (x) => encodeCursor(String(x.at), String(x.id)))
-  return c.json({ items: r.items.map((x) => ({ id: x.id, at: x.at, dentistId: x.dentist_id ?? null, note: x.note ?? null, payloadVersion: x.payload_version, voidedAt: x.voided_at ?? null, voidReason: x.void_reason ?? null, ...(withCharts ? { chart: x.chart } : {}) })), nextCursor: r.nextCursor })
+  return c.json({ items: r.items.map((x) => ({ id: x.id, at: x.at, dentistId: x.dentist_id ?? null, note: x.note ?? null, kind: x.kind ?? null, payloadVersion: x.payload_version, voidedAt: x.voided_at ?? null, voidReason: x.void_reason ?? null, ...(withCharts ? { chart: x.chart } : {}) })), nextCursor: r.nextCursor })
 })
 clinicalRoutes.get('/exams/:id', requires('clinical.view'), async (c) => {
   const id = c.req.param('id'); if (!isUuid(id)) throw notFound()
-  const [x] = await c.get('db').rows('SELECT id, patient_id, at, dentist_id, note, chart, payload_version, voided_at, void_reason FROM exam WHERE id = $1 AND clinic_id = $2', [id, c.get('principal').clinicId])
+  const [x] = await c.get('db').rows('SELECT id, patient_id, at, dentist_id, note, kind, chart, payload_version, voided_at, void_reason FROM exam WHERE id = $1 AND clinic_id = $2', [id, c.get('principal').clinicId])
   if (!x) throw notFound()
-  return c.json({ id: x.id, patientId: x.patient_id, at: x.at, dentistId: x.dentist_id ?? null, note: x.note ?? null, chart: x.chart, payloadVersion: x.payload_version, voidedAt: x.voided_at ?? null, voidReason: x.void_reason ?? null })
+  return c.json({ id: x.id, patientId: x.patient_id, at: x.at, dentistId: x.dentist_id ?? null, note: x.note ?? null, kind: x.kind ?? null, chart: x.chart, payloadVersion: x.payload_version, voidedAt: x.voided_at ?? null, voidReason: x.void_reason ?? null })
 })
 clinicalRoutes.post('/exams/:id/void', requires('clinical.void'), async (c) => {
   const b = await body(c), id = c.req.param('id'); if (!isUuid(id)) throw notFound()
