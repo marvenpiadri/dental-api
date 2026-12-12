@@ -157,20 +157,27 @@ clinicalRoutes.post('/exams/:id/void', requires('clinical.void'), async (c) => {
 // ---- treatment plan ----
 const TOOTH = /^(?:[1-4][1-8]|[5-8][1-5])$/, SCOPES = ['quadrant', 'upper', 'lower', 'mouth']
 const priceIn = (v: unknown): string => { const s = typeof v === 'number' && Number.isFinite(v) ? String(v) : v; if (typeof s !== 'string' || !/^\d{1,10}(\.\d{1,2})?$/.test(s)) throw bad('Invalid price'); return formatMoney(parseMoney(s)) }
-const itemView = (r: Record<string, unknown>) => ({ id: r.id, tooth: r.tooth ?? null, scope: r.scope ?? null, quadrant: r.quadrant ?? null, procedure: r.procedure_id, name: r.name ?? null, price: formatMoney(parseMoney(String(r.price))), currency: r.currency, status: r.status,
+const itemView = (r: Record<string, unknown>) => ({ id: r.id, tooth: r.tooth ?? null, scope: r.scope ?? null, quadrant: r.quadrant ?? null, surfaces: r.surfaces ?? null, procedure: r.procedure_id, name: r.name ?? null, price: formatMoney(parseMoney(String(r.price))), currency: r.currency, status: r.status,
   date: r.done_date ?? null, doneAt: r.done_at ?? null, appointmentId: r.appointment_id ?? null })
-const ITEM = 'id, tooth, scope, quadrant, procedure_id, name, price, currency, status, done_date::text AS done_date, done_at, appointment_id'
+const ITEM = 'id, tooth, scope, quadrant, surfaces, procedure_id, name, price, currency, status, done_date::text AS done_date, done_at, appointment_id'
 /** The day a treatment was done: the given day, or today; never in the future. */
 const doneDay = (v: unknown, now: number): string => {
   const today = new Date(now).toISOString().slice(0, 10), day = v === undefined || v === null || v === '' ? today : v
   if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day)) || day > today) throw bad('date must be a day that is not in the future')
   return day
 }
+const SURFACES = ['buccal', 'mesial', 'occlusal', 'distal', 'lingual']
+const surfacesIn = (v: unknown, tooth: string | null | undefined): string[] | null => {
+  if (v === undefined || v === null) return null
+  if (!Array.isArray(v) || !v.length || v.length > 5 || new Set(v).size !== v.length || v.some((x) => !SURFACES.includes(x as string))) throw bad('surfaces must be one or more of ' + SURFACES.join(', '))
+  if (!tooth) throw bad('surfaces need a tooth')
+  return v as string[]
+}
 const shape = (b: Record<string, unknown>) => {
   const tooth = str(b.tooth, 2), scope = str(b.scope, 10), quadrant = b.quadrant === undefined || b.quadrant === null ? null : b.quadrant
   if (tooth && !TOOTH.test(tooth)) throw bad('Invalid tooth'); if (scope && !SCOPES.includes(scope)) throw bad('Invalid scope')
   if ((quadrant !== null) !== (scope === 'quadrant') || (quadrant !== null && (!Number.isInteger(quadrant) || (quadrant as number) < 1 || (quadrant as number) > 4))) throw bad('quadrant needs scope "quadrant" and a value from 1 to 4')
-  return { tooth, scope, quadrant, procedure_id: str(b.procedure, 64, true), name: str(b.name, 200) }
+  return { tooth, scope, quadrant, surfaces: surfacesIn(b.surfaces, tooth), procedure_id: str(b.procedure, 64, true), name: str(b.name, 200) }
 }
 clinicalRoutes.get('/patients/:id/plan', requires('clinical.view'), async (c) => {
   const p = c.get('principal'), q = c.req.query(), limit = parseLimit(q.limit); if (limit === null) throw bad('limit must be 1-100')
@@ -193,8 +200,8 @@ clinicalRoutes.post('/patients/:id/plan', requires('clinical.create'), async (c)
   const now = c.get('now'), day = done ? doneDay(b.date, now) : null
   const appt = done ? str(b.appointmentId, 64) : null; if (appt && !isUuid(appt)) throw bad()
   if (appt && !(await db.rows('SELECT 1 FROM appointment WHERE id = $1 AND clinic_id = $2 AND patient_id = $3', [appt, p.clinicId, c.req.param('id')])).length) throw notFound()
-  await db.run('INSERT INTO treatment_item (id, clinic_id, patient_id, tooth, scope, quadrant, procedure_id, name, price, currency, status, created_at, created_by, done_date, done_at, appointment_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)',
-    [id, p.clinicId, c.req.param('id'), f.tooth, f.scope, f.quadrant, f.procedure_id, f.name, priceIn(b.price), cl.currency, done ? 'done' : 'planned', toDb(now), p.staffId, day, done ? toDb(now) : null, appt])
+  await db.run('INSERT INTO treatment_item (id, clinic_id, patient_id, tooth, scope, quadrant, procedure_id, name, price, currency, status, created_at, created_by, done_date, done_at, appointment_id, surfaces) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)',
+    [id, p.clinicId, c.req.param('id'), f.tooth, f.scope, f.quadrant, f.procedure_id, f.name, priceIn(b.price), cl.currency, done ? 'done' : 'planned', toDb(now), p.staffId, day, done ? toDb(now) : null, appt, f.surfaces])
   return c.json({ id }, 201)
 })
 // Planned items can be edited and removed. Marking done is the clinical record: it freezes the item (the database refuses later changes).
@@ -207,7 +214,7 @@ clinicalRoutes.patch('/plan/:id', requires('clinical.edit'), async (c) => {
     sets.push("status = 'done'"); set('done_at', toDb(now)); set('done_date', doneDay(b.date, now)); set('appointment_id', appt)
   } else if (b.status !== undefined && b.status !== 'planned') throw bad('Invalid status')
   if (b.price !== undefined) set('price', priceIn(b.price))
-  if (b.tooth !== undefined) { const t = str(b.tooth, 2); if (t && !TOOTH.test(t)) throw bad('Invalid tooth'); set('tooth', t) }
+  if (b.tooth !== undefined) { const t = str(b.tooth, 2); if (t && !TOOTH.test(t)) throw bad('Invalid tooth'); set('tooth', t); if (!t) set('surfaces', null) }
   if (b.procedure !== undefined) set('procedure_id', str(b.procedure, 64, true))
   if (b.name !== undefined) set('name', str(b.name, 200))
   if (!sets.length) throw bad('nothing to update')
