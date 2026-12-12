@@ -9,8 +9,10 @@ let h: Awaited<ReturnType<typeof harness>>
 beforeAll(async () => { h = await harness() })
 afterAll(async () => { await h.drop() })
 
+// The place (country, city, address) is saved apart from the profile; these tests keep writing it in the profile and send it as `place`.
+const withPlaceBody = (b: unknown) => { const pr = (b as { profile?: Record<string, unknown> } | undefined)?.profile; if (!pr || !('city' in pr || 'address' in pr || 'countryCode' in pr)) return b; const { countryCode, city, address } = pr as Record<string, string>; return { ...(b as object), place: { countryCode, city, address } } }
 const admin = (method: string, path: string, body?: unknown, token: string | null = TOKEN, e: object = env) =>
-  h.app.request('/v1/admin' + path, { method, headers: { ...H, ...(token ? { 'x-dontalist-admin': token } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) }, e)
+  h.app.request('/v1/admin' + path, { method, headers: { ...H, ...(token ? { 'x-dontalist-admin': token } : {}) }, body: body === undefined ? undefined : JSON.stringify(withPlaceBody(body)) }, e)
 const pub = (q = '') => h.app.request('/v1/public/clinics' + q, {}, env)
 const clinicBody = (o: Record<string, unknown> = {}, sub = { startsOn: '2026-11-01', endsOn: '2027-10-31' }) => ({
   clinicName: 'Cabinet Atlas SARL', owner: { name: 'Dr Atlas', email: 'atlas@example.test' }, subscription: sub, ...o,
@@ -92,6 +94,16 @@ describe('creating a clinic, then completing its profile', () => {
     const stale = await own('PUT', '/v1/clinic/profile', { expectedVersion: g.version, profile: g.profile }); expect(stale.status).toBe(409)
     expect((await h.json(stale)).error.code).toBe('stale')
   })
+  it('the place is stored once: the profile never keeps it, and the public page follows the clinic settings', async () => {
+    const [row] = await h.db.rows<{ profile: Record<string, unknown>; settings: Record<string, unknown> }>('SELECT profile, settings FROM clinic_settings WHERE clinic_id = $1', [id])
+    expect(row.profile).not.toHaveProperty('city'); expect(row.profile).not.toHaveProperty('address'); expect(row.profile).not.toHaveProperty('countryCode')
+    expect(row.settings).toMatchObject({ city: 'Rabat', countryCode: 'MA' })
+    await h.db.run(`UPDATE clinic_settings SET settings = settings || '{"city":"Salé","address":"1 Rue Neuve"}'::jsonb WHERE clinic_id = $1`, [id])
+    const dir = await h.json(await h.app.request('/v1/public/clinics?limit=50', {}, env)); const mine = dir.items.find((i: { name: string }) => i.name === 'Cabinet Atlas')
+    expect(mine).toMatchObject({ city: 'Salé', address: '1 Rue Neuve' })
+    const page = await h.json(await h.app.request('/v1/public/clinics/maroc/sale/atlas', {}, env)); expect(page).toMatchObject({ city: 'Salé', address: '1 Rue Neuve' })
+    await h.db.run(`UPDATE clinic_settings SET settings = settings || '{"city":"Rabat","address":"12 Rue Atlas, Rabat"}'::jsonb WHERE clinic_id = $1`, [id])
+  })
   it('admin edits the profile with a version check (two writers: one wins)', async () => {
     const d = await h.json(await admin('GET', '/clinics/' + id))
     const put = () => admin('PUT', '/clinics/' + id, { expectedVersion: d.version, profile: { ...d.profile, intro: 'Admin edit', address: '14 Rue Atlas, Rabat' } })
@@ -126,7 +138,7 @@ describe('public directory', () => {
     for (let i = 0; i < 30; i++) {
       const id = crypto.randomUUID(), city = i % 2 ? 'Fès' : 'Tanger', n = String(i).padStart(2, '0')
       await h.db.run('INSERT INTO clinic (id, name, created_at) VALUES ($1, $2, now())', [id, `Bulk ${n}`])
-      await h.db.run('INSERT INTO clinic_settings (clinic_id, profile, settings, updated_at) VALUES ($1, $2::jsonb, $3::jsonb, now())', [id, JSON.stringify({ state: i === 7 ? 'draft' : 'published', displayName: `Bulk ${n}`, address: `${n} Rue Bulk`, city, country: 'Maroc', countryCode: 'MA', slug: `bulk-${n}`, website: i === 3 ? 'javascript:alert(1)' : 'https://example.test/' + n }), JSON.stringify({ legalName: 'SECRET LEGAL', taxId: 'ICE-SECRET' })])
+      await h.db.run('INSERT INTO clinic_settings (clinic_id, profile, settings, updated_at) VALUES ($1, $2::jsonb, $3::jsonb, now())', [id, JSON.stringify({ state: i === 7 ? 'draft' : 'published', displayName: `Bulk ${n}`, country: 'Maroc', slug: `bulk-${n}`, website: i === 3 ? 'javascript:alert(1)' : 'https://example.test/' + n }), JSON.stringify({ legalName: 'SECRET LEGAL', taxId: 'ICE-SECRET', address: `${n} Rue Bulk`, city, countryCode: 'MA' })])
       await h.db.run("INSERT INTO clinic_subscription (id, clinic_id, starts_on, ends_on, created_at) VALUES ($1, $2, '2026-01-01', '2027-01-01', now())", [crypto.randomUUID(), id])
     }
   })

@@ -8,7 +8,9 @@ const H = { origin: 'https://app.test', 'x-dontalist-csrf': '1', 'content-type':
 let h: Awaited<ReturnType<typeof harness>>
 beforeAll(async () => { h = await harness() })
 afterAll(async () => { await h.drop() })
-const admin = (m: string, p: string, b?: unknown) => h.app.request('/v1/admin' + p, { method: m, headers: { ...H, 'x-dontalist-admin': TOKEN }, body: b === undefined ? undefined : JSON.stringify(b) }, env)
+// The place (country, city, address) is saved apart from the profile; these tests keep writing it in the profile and send it as `place`.
+const withPlaceBody = (b: unknown) => { const pr = (b as { profile?: Record<string, unknown> } | undefined)?.profile; if (!pr || !('city' in pr || 'address' in pr || 'countryCode' in pr)) return b; const { countryCode, city, address } = pr as Record<string, string>; return { ...(b as object), place: { countryCode, city, address } } }
+const admin = (m: string, p: string, b?: unknown) => h.app.request('/v1/admin' + p, { method: m, headers: { ...H, 'x-dontalist-admin': TOKEN }, body: b === undefined ? undefined : JSON.stringify(withPlaceBody(b)) }, env)
 const pub = (p: string) => h.app.request('/v1/public' + p, {}, env)
 const prof = (o: object = {}) => ({ state: 'published', displayName: 'Cabinet Picker', intro: 'Soins', description: 'Cabinet dentaire moderne au centre de Fès, soins pour toute la famille.', address: '3 Rue Picker', phone: '+212600000001', whatsapp: '+212600000001', city: 'Fès', country: 'Maroc', countryCode: 'MA', slug: 'cabinet-picker', lat: 34.03, lng: -5, website: 'https://picker.test', instagram: 'https://instagram.com/picker', dentist: { name: 'Dr Picker', qualifications: ['DDS'] }, openingHours: { mon: [{ open: '09:00', close: '12:30' }, { open: '14:00', close: '18:00' }], sat: [{ open: '09:00', close: '13:00' }] }, ...o })
 const sel = { specialties: ['orthodontics'], languages: ['fr', 'ar'], services: [{ id: 'braces', description: 'Appareils fixes', priceFrom: 3000, priceTo: 8000, visible: true }, { id: 'dental_cleaning', visible: false }] }
