@@ -15,6 +15,13 @@ export type Bindings = {
   ADMIN_TOKEN?: string
   /** Cloudflare rate-limit binding for /v1/admin (wrangler.jsonc `ratelimits`): 30 requests a minute per address. */
   ADMIN_LIMITER?: { limit(o: { key: string }): Promise<{ success: boolean }> }
+  /** WhatsApp Business (Meta Embedded Signup). All four must be set or the connection panel reports "setup required". META_APP_ID and the configuration id are public identifiers; the secret and the key are Worker secrets. */
+  META_APP_ID?: string
+  META_APP_SECRET?: string // secret
+  META_EMBEDDED_SIGNUP_CONFIG_ID?: string
+  /** 32 random bytes, base64. Encrypts stored WhatsApp access tokens. Secret. Losing it means clinics must reconnect. */
+  WHATSAPP_TOKEN_KEY?: string
+  META_GRAPH_VERSION?: string // e.g. v23.0; default in code
   // Per-environment settings (wrangler.jsonc `vars`). Nothing here is hardcoded in code.
   APP_ORIGIN: string // e.g. https://dontalist.com
   API_ORIGIN: string // e.g. https://api.dontalist.com

@@ -30,7 +30,7 @@ export function fakeStore() {
 export const NOW = Date.parse('2026-11-16T07:00:00Z'), PW = 'correct horse battery'
 /** The REAL password service (Argon2id) called in-process: no network, same code that is deployed. */
 export const testPasswords = (o: { fetch?: typeof fetch; timeoutMs?: number } = {}): PasswordService => httpPasswordService({ url: 'http://password.test', fetch: o.fetch ?? ((u, i) => handle(new Request(u as string, i))), timeoutMs: o.timeoutMs })
-const env = { PASSWORD_PEPPER: 'pepper', APP_ORIGIN: 'https://app.test', API_ORIGIN: 'https://api.test' }
+export const env: Record<string, string> = { PASSWORD_PEPPER: 'pepper', APP_ORIGIN: 'https://app.test', API_ORIGIN: 'https://api.test' }
 const H = { origin: 'https://app.test', 'x-dontalist-csrf': '1', 'content-type': 'application/json' }
 
 export async function harness() {

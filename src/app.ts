@@ -9,6 +9,7 @@ import { clinicalRoutes } from './clinical/routes'
 import { filesRoutes } from './files/routes'
 import { prescriptionRoutes } from './prescriptions/routes'
 import { settingsRoutes } from './settings/routes'
+import { whatsappRoutes } from './settings/whatsapp'
 import { recordRoutes } from './records/routes'
 import { practiceRoutes } from './practice/routes'
 import { visitRoutes } from './visits/routes'
@@ -50,6 +51,7 @@ export function createApp(deps: Deps = { db: (env) => pgDb(env.DATABASE_URL ?? '
   app.route('/v1', clinicalRoutes)
   app.route('/v1', filesRoutes)
   app.route('/v1', prescriptionRoutes)
+  app.route('/v1', whatsappRoutes)
   app.route('/v1', settingsRoutes)
   app.route('/v1', recordRoutes)
   app.route('/v1', practiceRoutes)
