@@ -110,8 +110,22 @@ describe('exams and restore', () => {
     expect(Number((await h.db.rows<{ n: string }>('SELECT count(*) n FROM chart_revision WHERE patient_id=$1', [pid]))[0].n)).toBeGreaterThan(n)
     expect((await h.call('recA', 'POST', P('/chart/restore'), { examId, reason: 'x y z' })).status).toBe(403)
   })
+  it('a plan item can record which tooth surfaces it covers; invalid or tooth-less surfaces are refused', async () => {
+    expect((await h.call('dentA', 'POST', P('/plan'), { tooth: '16', surfaces: ['top'], procedure: 'filling', price: '1' })).status).toBe(400)
+    expect((await h.call('dentA', 'POST', P('/plan'), { surfaces: ['occlusal'], procedure: 'cleaning', price: '1' })).status).toBe(400)
+    const r = await h.call('dentA', 'POST', P('/plan'), { tooth: '16', surfaces: ['occlusal', 'distal'], procedure: 'filling', price: '350' }); expect(r.status).toBe(201)
+    const l = await h.json(await h.call('dentA', 'GET', P('/plan?limit=100')))
+    expect(l.items.some((i: { surfaces: string[] | null }) => i.surfaces?.join() === 'occlusal,distal')).toBe(true)
+    expect(l.items.every((i: { surfaces: unknown }) => i.surfaces === null || Array.isArray(i.surfaces))).toBe(true)
+  })
+  it('an exam can carry a periodontal kind (screening/baseline/review); other values are refused; no kind stays null', async () => {
+    expect((await h.call('dentA', 'POST', P('/exams'), { kind: 'nonsense' })).status).toBe(400)
+    const r = await h.call('dentA', 'POST', P('/exams'), { kind: 'screening', note: 'perio screening' }); expect(r.status).toBe(201)
+    const e = await h.json(await h.call('dentA', 'GET', `/v1/exams/${(await h.json(r)).id}`)); expect(e.kind).toBe('screening')
+    expect((await h.json(await h.call('dentA', 'GET', `/v1/exams/${examId}`))).kind).toBeNull()
+  })
   it('lists exams paged and voids with a reason', async () => {
-    const l = await h.json(await h.call('dentA', 'GET', P('/exams?limit=5'))); expect(l.items.length).toBe(1)
+    const l = await h.json(await h.call('dentA', 'GET', P('/exams?limit=5'))); expect(l.items.length).toBe(2)
     expect((await h.call('ownerA', 'POST', `/v1/exams/${examId}/void`, {})).status).toBe(400)
     expect((await h.call('ownerA', 'POST', `/v1/exams/${examId}/void`, { reason: 'mistake' })).status).toBe(204)
   })
