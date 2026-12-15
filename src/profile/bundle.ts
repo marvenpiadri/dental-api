@@ -1,4 +1,5 @@
 import type { Db } from '../db/client'
+import { withPlace } from './location'
 import { ApiError } from '../http/errors'
 import { bad, isRec, noExtra, text } from '../settings/routes'
 
@@ -89,11 +90,11 @@ export function assertPublishable(p: P, s: Selections) {
 }
 
 /** The one write path for a clinic's public profile (owner and operator). Locks the row, checks the revision, keeps slug history and publish time on the server, validates the publish rules, saves the catalog choices. `selections` undefined leaves them as they are. */
-export async function writeProfile(db: Db, clinicId: string, expectedVersion: number, profile: P, selections: Selections | undefined, nowMs: number, inside?: (q: Db) => Promise<void>) {
+export async function writeProfile(db: Db, clinicId: string, expectedVersion: number, profile: P, selections: Selections | undefined, nowMs: number, inside?: (q: Db) => Promise<void>, place?: Record<string, unknown>) {
   const now = new Date(nowMs)
   return db.tx(async (q) => {
     await q.run('INSERT INTO clinic_settings (clinic_id, updated_at) VALUES ($1, $2) ON CONFLICT DO NOTHING', [clinicId, now])
-    const [r] = await q.rows<{ profile: P | null; profile_version: number }>('SELECT profile, profile_version FROM clinic_settings WHERE clinic_id = $1 FOR UPDATE', [clinicId])
+    const [r] = await q.rows<{ profile: P | null; settings: P | null; profile_version: number }>('SELECT profile, settings, profile_version FROM clinic_settings WHERE clinic_id = $1 FOR UPDATE', [clinicId])
     if (r.profile_version !== expectedVersion) throw new ApiError(409, 'stale', 'The profile changed; reload and try again')
     const old: P = r.profile ?? {}, sel = selections ?? await loadSelections(q, clinicId)
     const prev = new Set(Array.isArray(old.previousSlugs) ? (old.previousSlugs as string[]) : [])
@@ -102,7 +103,12 @@ export async function writeProfile(db: Db, clinicId: string, expectedVersion: nu
     const p: P = { ...profile, previousSlugs: [...prev].slice(-20) }
     if (!p.previousSlugs || !(p.previousSlugs as string[]).length) delete p.previousSlugs
     if (p.state === 'published') p.publishedAt = typeof old.publishedAt === 'string' ? old.publishedAt : now.toISOString(); else if (old.publishedAt) p.publishedAt = old.publishedAt
-    assertPublishable(p, sel)
+    let settings = r.settings
+    if (place && Object.keys(place).length) {
+      settings = { ...(r.settings ?? {}), ...place }
+      await q.run('UPDATE clinic_settings SET settings = $1::jsonb, settings_version = settings_version + 1, updated_at = $2 WHERE clinic_id = $3', [JSON.stringify(settings), now, clinicId])
+    }
+    assertPublishable(withPlace(p, settings), sel)
     if (selections) await saveSelections(q, clinicId, selections)
     await q.run('UPDATE clinic_settings SET profile = $1::jsonb, profile_version = profile_version + 1, updated_at = $2 WHERE clinic_id = $3', [JSON.stringify(p), now, clinicId])
     await inside?.(q)

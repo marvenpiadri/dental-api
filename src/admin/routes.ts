@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { PLACED_SETTINGS, placeIn } from '../profile/location'
 import { createMiddleware } from 'hono/factory'
 import { ApiError, fail } from '../http/errors'
 import type { AppEnv } from '../http/context'
@@ -45,7 +46,7 @@ const profile = (v: unknown) => { if (!isRec(v)) throw bad('profile is required'
 const audit = (q: Db, clinicId: string, action: string, detail: object, now: Date) =>
   q.run('INSERT INTO audit_event (id, clinic_id, action, target_type, detail, created_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6)', [newId(), clinicId, action, 'clinic', JSON.stringify({ by: 'operator', ...detail }), now])
 const taken = (q: Db, p: Record<string, unknown>, except?: string) =>
-  q.rows('SELECT 1 FROM clinic_settings WHERE lower(profile ->> \'countryCode\') = lower($1) AND lower(profile ->> \'city\') = lower($2) AND profile ->> \'slug\' = $3 AND ($4::uuid IS NULL OR clinic_id <> $4) LIMIT 1', [p.countryCode ?? '', p.city ?? '', p.slug ?? '', except ?? null]).then((r) => r.length > 0)
+  q.rows('SELECT 1 FROM clinic_settings WHERE lower(settings ->> \'countryCode\') = lower($1) AND lower(settings ->> \'city\') = lower($2) AND profile ->> \'slug\' = $3 AND ($4::uuid IS NULL OR clinic_id <> $4) LIMIT 1', [p.countryCode ?? '', p.city ?? '', p.slug ?? '', except ?? null]).then((r) => r.length > 0)
 const temporaryPassword = () => Array.from(crypto.getRandomValues(new Uint8Array(15)), (b) => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('')
 const statusOf = (s: string | null, e: string | null, today: string) => (!s || !e ? 'none' : s > today ? 'upcoming' : e < today ? 'expired' : 'active')
 
@@ -79,11 +80,11 @@ adminRoutes.get('/clinics', async (c) => {
     db.rows<Record<string, string | boolean | null>>(`SELECT c.id, c.name, c.created_at, s.profile ->> 'city' AS city, s.profile ->> 'slug' AS slug, s.profile ->> 'state' AS state, o.email_norm AS owner_email, u.starts_on, u.ends_on,
         EXISTS (SELECT 1 FROM staff WHERE clinic_id = c.id AND suspended_reason = '${PENDING}') AS pending,
         (SELECT detail ->> 'phone' FROM audit_event WHERE clinic_id = c.id AND action = 'signup' LIMIT 1) AS phone
-        FROM clinic c LEFT JOIN clinic_settings s ON s.clinic_id = c.id
+        FROM clinic c LEFT JOIN ${PLACED_SETTINGS} s ON s.clinic_id = c.id
         LEFT JOIN LATERAL (SELECT email_norm FROM staff WHERE clinic_id = c.id AND role = 'owner' ORDER BY created_at, id LIMIT 1) o ON true
         LEFT JOIN LATERAL (SELECT starts_on, ends_on FROM clinic_subscription WHERE clinic_id = c.id ORDER BY (daterange(starts_on, ends_on, '[]') @> $2::date) DESC, ends_on DESC LIMIT 1) u ON true
        WHERE ${where} ORDER BY pending DESC, lower(c.name), c.id LIMIT $3 OFFSET $4`, [term, today, limit, offset]),
-    db.rows<{ n: string }>(`SELECT count(*) AS n FROM clinic c LEFT JOIN clinic_settings s ON s.clinic_id = c.id WHERE ${where}`, [term]),
+    db.rows<{ n: string }>(`SELECT count(*) AS n FROM clinic c LEFT JOIN ${PLACED_SETTINGS} s ON s.clinic_id = c.id WHERE ${where}`, [term]),
   ])
   return c.json({ total: Number(n.n), offset, limit, items: rows.map((r) => ({ id: r.id, name: r.name, city: r.city, slug: r.slug, state: r.state ?? 'draft', ownerEmail: r.owner_email, startsOn: r.starts_on, endsOn: r.ends_on, subscription: statusOf(r.starts_on as string | null, r.ends_on as string | null, today), pending: r.pending, phone: r.phone, signedUpAt: r.created_at })) })
 })
@@ -92,7 +93,7 @@ adminRoutes.get('/clinics/:id', async (c) => {
   const id = c.req.param('id'); if (!isUuid(id)) throw new ApiError(404, 'not_found', 'Not found')
   const db = c.get('db'), [r] = await db.rows<Record<string, unknown>>(`SELECT c.id, c.name, c.timezone, s.profile, s.profile_version,
       (SELECT email_norm FROM staff WHERE clinic_id = c.id AND role = 'owner' ORDER BY created_at, id LIMIT 1) AS owner_email
-    FROM clinic c LEFT JOIN clinic_settings s ON s.clinic_id = c.id WHERE c.id = $1`, [id])
+    FROM clinic c LEFT JOIN ${PLACED_SETTINGS} s ON s.clinic_id = c.id WHERE c.id = $1`, [id])
   if (!r) throw new ApiError(404, 'not_found', 'Not found')
   const subs = await db.rows('SELECT id, starts_on AS "startsOn", ends_on AS "endsOn", note FROM clinic_subscription WHERE clinic_id = $1 ORDER BY starts_on DESC LIMIT 50', [id])
   const profile = r.profile && Object.keys(r.profile as object).length ? r.profile as Record<string, unknown> : null, sel = await loadSelections(db, id)
@@ -101,14 +102,14 @@ adminRoutes.get('/clinics/:id', async (c) => {
 
 adminRoutes.put('/clinics/:id', async (c) => {
   const id = c.req.param('id'); if (!isUuid(id)) throw new ApiError(404, 'not_found', 'Not found')
-  const b = await body(c); noExtra(b, ['expectedVersion', 'clinicName', 'profile', 'selections'])
+  const b = await body(c); noExtra(b, ['expectedVersion', 'clinicName', 'profile', 'place', 'selections'])
   if (!Number.isInteger(b.expectedVersion) || (b.expectedVersion as number) < 0) throw bad('expectedVersion must be an integer')
   const name = str(b.clinicName, 200), p = profile(b.profile), sel = b.selections === undefined ? undefined : selectionsIn(b.selections), now = c.get('now')
   const [cl] = await c.get('db').rows('SELECT 1 FROM clinic WHERE id = $1', [id]); if (!cl) throw new ApiError(404, 'not_found', 'Not found')
   const v = await writeProfile(c.get('db'), id, b.expectedVersion as number, p, sel, now, async (q) => {
     if (name) await q.run('UPDATE clinic SET name = $1 WHERE id = $2', [name, id])
     await audit(q, id, 'admin.profile.updated', { state: p.state }, new Date(now))
-  }).catch((e) => { throw e instanceof DuplicateKeyError ? new ApiError(409, 'slug_taken', 'Another clinic already uses this address') : e })
+  }, placeIn(b.place)).catch((e) => { throw e instanceof DuplicateKeyError ? new ApiError(409, 'slug_taken', 'Another clinic already uses this address') : e })
   return c.json({ version: v })
 })
 

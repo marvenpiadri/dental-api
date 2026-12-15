@@ -1,4 +1,5 @@
 import { completeness, loadSelections, selectionsIn, writeProfile } from '../profile/bundle'
+import { withPlace } from '../profile/location'
 import { Hono } from 'hono'
 import { ApiError, fail } from '../http/errors'
 import { authenticate, requires } from '../http/middleware'
@@ -59,19 +60,20 @@ function hoursIn(v: unknown) {
   }))
 }
 const httpUrl = (v: unknown, max: number) => { const s = text(v, max); if (s && !/^https?:\/\/[^\s]+$/i.test(s)) throw bad('Links must start with http:// or https://'); return s }
-export function profileIn(b: Record<string, unknown>) {
+export function profileIn(input: Record<string, unknown>) {
+  // The place (country, city, address) is saved with the clinic's settings, not here; an older client may still send it, so it is ignored.
+  const { countryCode: _cc, city: _city, address: _address, ...b } = input
   noExtra(b, PROFILE_KEYS)
   if (!['draft', 'published', 'unpublished', 'closed'].includes(String(b.state))) throw bad('Invalid state')
   const num = (v: unknown, lo: number, hi: number) => { if (v === undefined) return undefined; if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi) throw bad(); return v }
   const slug = text(b.slug, 80); if (slug && !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) throw bad('Invalid slug')
-  const cc = text(b.countryCode, 2); if (cc && !/^[A-Z]{2}$/.test(cc)) throw bad('countryCode must be ISO 3166-1 alpha-2')
   const strs = (v: unknown, n: number, m: number) => list(v, n, (x) => text(x, m) ?? (() => { throw bad() })())
   const dentist = b.dentist === undefined ? undefined : (() => { if (!isRec(b.dentist)) throw bad(); noExtra(b.dentist, ['name', 'title', 'bio', 'qualifications']); return clean({ name: text(b.dentist.name, 120), title: text(b.dentist.title, 120), bio: text(b.dentist.bio, 2000), qualifications: strs(b.dentist.qualifications, 10, 160) }) })()
   const links = list(b.otherLinks, 6, (x) => { if (!isRec(x)) throw bad(); noExtra(x, ['label', 'url']); return { label: text(x.label, 30) ?? (() => { throw bad('Each link needs a label') })(), url: httpUrl(x.url, 300) ?? (() => { throw bad('Each link needs an address') })() } })
   const closures = list(b.closures, 40, (x) => { if (!isRec(x)) throw bad(); noExtra(x, ['from', 'to', 'reason']); const from = day(x.from), to = day(x.to); if (to < from) throw bad('A closure cannot end before it starts'); return clean({ from, to, reason: text(x.reason, 120) }) })
   return clean({ state: b.state, displayName: text(b.displayName, 120), intro: text(b.intro, 300), description: text(b.description, 4000), cover: imageUrl(b.cover, 400_000), gallery: list(b.gallery, 6, (x) => imageUrl(x, 400_000) ?? (() => { throw bad() })()),
-    address: text(b.address, 300), phone: text(b.phone, 40), whatsapp: text(b.whatsapp, 40), website: httpUrl(b.website, 200), instagram: httpUrl(b.instagram, 200), facebook: httpUrl(b.facebook, 200), otherLinks: links,
-    countryCode: cc, country: text(b.country, 64), region: text(b.region, 100), city: text(b.city, 100), lat: num(b.lat, -90, 90), lng: num(b.lng, -180, 180), placeId: text(b.placeId, 200), slug, previousSlugs: strs(b.previousSlugs, 20, 80),
+    phone: text(b.phone, 40), whatsapp: text(b.whatsapp, 40), website: httpUrl(b.website, 200), instagram: httpUrl(b.instagram, 200), facebook: httpUrl(b.facebook, 200), otherLinks: links,
+    country: text(b.country, 64), region: text(b.region, 100), lat: num(b.lat, -90, 90), lng: num(b.lng, -180, 180), placeId: text(b.placeId, 200), slug, previousSlugs: strs(b.previousSlugs, 20, 80),
     dentist, openingHours: hoursIn(b.openingHours), closures, publishedAt: text(b.publishedAt, 40) })
 }
 const validZone = (z: string) => { try { new Intl.DateTimeFormat('en', { timeZone: z }); return true } catch { return false } }
@@ -93,15 +95,15 @@ settingsRoutes.put('/clinic', requires('settings.edit'), async (c) => {
     await db.run('UPDATE clinic_settings SET settings = $1::jsonb, settings_version = settings_version + 1, updated_at = $2 WHERE clinic_id = $3', [JSON.stringify(s), now, p.clinicId])
     await db.run('UPDATE clinic SET name = COALESCE($1, name), timezone = COALESCE($2, timezone), currency = COALESCE($3, currency) WHERE id = $4', [name ?? null, tz ?? null, cur ?? null, p.clinicId])
     return r.settings_version + 1
-  })
+  }).catch((e) => { throw e instanceof DuplicateKeyError ? new ApiError(409, 'slug_taken', 'Another clinic already uses this country, city and page address') : e })
   return c.json({ version: v })
 })
 // The public page content. Owner only (profile.*), with its own revision counter.
 settingsRoutes.get('/clinic/profile', async (c) => {
   const db = c.get('db'), id = c.get('principal').clinicId
-  const [r] = await db.rows('SELECT profile, profile_version FROM clinic_settings WHERE clinic_id = $1', [id]), sel = await loadSelections(db, id)
+  const [r] = await db.rows('SELECT profile, settings, profile_version FROM clinic_settings WHERE clinic_id = $1', [id]), sel = await loadSelections(db, id)
   const profile = r?.profile && Object.keys(r.profile).length ? r.profile : null
-  return c.json({ profile, version: r?.profile_version ?? 0, selections: sel, completeness: completeness(profile as Record<string, unknown> | null, sel) })
+  return c.json({ profile, version: r?.profile_version ?? 0, selections: sel, completeness: completeness(profile ? withPlace(profile as Record<string, unknown>, r?.settings as Record<string, unknown> | undefined) : null, sel) })
 })
 settingsRoutes.put('/clinic/profile', requires('profile.edit'), async (c) => {
   const p = c.get('principal'), b = await body(c); noExtra(b, ['expectedVersion', 'profile', 'selections'])

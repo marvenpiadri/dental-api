@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { PLACED_SETTINGS } from '../profile/location'
 import { ApiError, fail } from '../http/errors'
 import type { AppEnv } from '../http/context'
 import { parseLimit } from '../lib/pagination'
@@ -20,7 +21,7 @@ const LISTED = `s.profile ->> 'state' = 'published' AND coalesce(s.profile ->> '
 const LANGS = ['en', 'fr', 'ar']
 const lang = (v: unknown) => (typeof v === 'string' && LANGS.includes(v) ? v : 'en')
 const pathOf = (r: Record<string, string | null>) => `/clinics/${slugify(r.country || r.code || '')}/${slugify(r.city ?? '')}/${r.slug}`
-const FROM = 'FROM clinic_settings s JOIN clinic c ON c.id = s.clinic_id'
+const FROM = `FROM ${PLACED_SETTINGS} s JOIN clinic c ON c.id = s.clinic_id`
 
 const open = (c: { header: (k: string, v: string) => void }, age = 60) => {
   c.header('Cache-Control', `public, max-age=${age}`)
