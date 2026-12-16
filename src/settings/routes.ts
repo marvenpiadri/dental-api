@@ -8,11 +8,21 @@ import { isUuid, newId } from '../lib/ids'
 import { toDb } from '../lib/time'
 import { formatMoney, parseMoney } from '../lib/money'
 import { DuplicateKeyError } from '../db/client'
+import { importLink, rateLimited } from './maps-link'
 
 /** Clinic identity and finance settings, the public profile, closures and the price list. Everyone signed in can read (the app needs currency, hours, prices); changing needs settings.edit (profile: the owner). */
 export const settingsRoutes = new Hono<AppEnv>()
 settingsRoutes.use('*', authenticate)
 settingsRoutes.onError((e, c) => { if (e instanceof ApiError) return fail(c, e); throw e })
+/** Reads a pasted Google Maps link (follows short links, adds the address when a geocoding key is set). Signed-in people only, so the key cannot be used by strangers. */
+settingsRoutes.get('/maps-link', async (c) => {
+  if (rateLimited(c.get('principal').staffId)) throw new ApiError(429, 'rate_limited', 'Too many imports')
+  const raw = (c.req.query('u') ?? '').slice(0, 2000), lang = c.req.query('lang') === 'fr' ? 'fr' : 'en'
+  let r
+  try { r = await importLink(raw, lang, c.env.GOOGLE_MAPS_SERVER_KEY) } catch { throw new ApiError(502, 'google', 'Google did not answer') }
+  if (!r) throw new ApiError(422, 'link', 'Not a Google Maps link')
+  return c.json(r)
+})
 export const bad = (m = 'Invalid request') => new ApiError(400, 'bad_request', m)
 const notFound = () => new ApiError(404, 'not_found', 'Not found')
 const body = async (c: { req: { json: () => Promise<unknown> } }) => { const b = await c.req.json().catch(() => null); if (!b || typeof b !== 'object' || Array.isArray(b)) throw bad(); return b as Record<string, unknown> }
