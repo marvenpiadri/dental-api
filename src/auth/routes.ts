@@ -54,9 +54,10 @@ authRoutes.post('/logout', authenticate, async (c) => {
   return c.body(null, 204)
 })
 
-authRoutes.get('/me', authenticate, (c) => {
+authRoutes.get('/me', authenticate, async (c) => {
   const p = c.get('principal')
-  return c.json({ id: p.staffId, clinicId: p.clinicId, name: p.name, role: p.role, permissions: [...p.permissions].sort() })
+  const [s] = await c.get('db').rows<{ photo_file_id: string | null }>('SELECT photo_file_id FROM staff WHERE id = $1 AND clinic_id = $2', [p.staffId, p.clinicId])
+  return c.json({ id: p.staffId, clinicId: p.clinicId, name: p.name, role: p.role, permissions: [...p.permissions].sort(), photoFileId: s?.photo_file_id ?? null })
 })
 
 /** Self-service password change. Needs the current password, and signs out every OTHER session. */
