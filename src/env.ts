@@ -23,6 +23,7 @@ export type Bindings = {
   WHATSAPP_TOKEN_KEY?: string
   META_GRAPH_VERSION?: string // e.g. v23.0; default in code
   // Per-environment settings (wrangler.jsonc `vars`). Nothing here is hardcoded in code.
+  GOOGLE_MAPS_SERVER_KEY?: string // secret; Geocoding key used to turn a pasted map link into an address (optional)
   APP_ORIGIN: string // e.g. https://dontalist.com
   API_ORIGIN: string // e.g. https://api.dontalist.com
   CORS_ORIGINS?: string // comma-separated exact origins; defaults to APP_ORIGIN
