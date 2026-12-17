@@ -54,14 +54,24 @@ export async function followLink(raw: string): Promise<URL | null> {
   return null;
 }
 
-/** Address for a point. Needs the server-side Geocoding key (Worker secret GOOGLE_MAPS_SERVER_KEY); without one the clinic types its city and country. */
-export async function reverseGeocode(key: string | undefined, lat: number, lng: number, lang: string): Promise<PlaceResult | null> {
-  if (!key) return null;
-  const u = new URL('https://maps.googleapis.com/maps/api/geocode/json');
-  u.search = new URLSearchParams({ latlng: `${lat},${lng}`, language: lang, key }).toString();
-  const body = (await (await fetch(u, { signal: AbortSignal.timeout(5000) })).json()) as { results?: { place_id: string; formatted_address: string; address_components: { long_name: string; short_name: string; types: string[] }[] }[] };
-  const r = body.results?.[0];
-  return r ? { id: r.place_id, formattedAddress: r.formatted_address, location: { lat, lng }, addressComponents: r.address_components.map((c) => ({ types: c.types, longText: c.long_name, shortText: c.short_name })) } : null;
+/** Address for a point, from OpenStreetMap's free reverse lookup (no key; fair use is about one request a second and an identifying User-Agent, plenty for a settings import). Shaped like Google's components so the app reads both the same way. */
+export async function reverseGeocode(lat: number, lng: number, lang: string): Promise<PlaceResult | null> {
+  const u = new URL('https://nominatim.openstreetmap.org/reverse');
+  u.search = new URLSearchParams({ format: 'jsonv2', lat: String(lat), lon: String(lng), zoom: '18', addressdetails: '1', 'accept-language': lang }).toString();
+  const res = await fetch(u, { signal: AbortSignal.timeout(5000), headers: { 'User-Agent': 'Dontalist link import (https://dontalist.com)' } });
+  if (!res.ok) return null;
+  const body = (await res.json()) as { osm_type?: string; osm_id?: number; address?: Record<string, string> };
+  const a = body.address;
+  if (!a) return null;
+  const street = [a.house_number, a.road].filter(Boolean).join(' ');
+  const area = a.suburb ?? a.neighbourhood, city = a.city ?? a.town ?? a.village ?? a.municipality;
+  const parts: [string, string | undefined, string?][] = [['street_number', a.house_number], ['route', a.road], ['sublocality', area], ['locality', city], ['administrative_area_level_1', a.state], ['postal_code', a.postcode], ['country', a.country, a.country_code?.toUpperCase()]];
+  return {
+    id: `osm:${body.osm_type ?? ''}${body.osm_id ?? ''}`,
+    formattedAddress: [street, area, city, a.postcode, a.country].filter(Boolean).join(', '),
+    location: { lat, lng },
+    addressComponents: parts.filter((p): p is [string, string, string?] => !!p[1]).map(([type, long, short]) => ({ types: [type], longText: long, shortText: short ?? long })),
+  };
 }
 
 const hits = new Map<string, number[]>();
@@ -72,10 +82,10 @@ export const rateLimited = (ip: string, now = Date.now()): boolean => {
   return recent.length > 20;
 };
 
-export async function importLink(raw: string, lang: string, key?: string): Promise<LinkResult | null> {
+export async function importLink(raw: string, lang: string): Promise<LinkResult | null> {
   const final = await followLink(raw);
   const parsed = final && parseMapsLink(final.href);
   if (!parsed) return null;
-  const geo = parsed.lat !== undefined && parsed.lng !== undefined ? await reverseGeocode(key, parsed.lat, parsed.lng, lang).catch(() => null) : null;
+  const geo = parsed.lat !== undefined && parsed.lng !== undefined ? await reverseGeocode(parsed.lat, parsed.lng, lang).catch(() => null) : null;
   return { ...parsed, ...(geo ? { geo, address: geo.formattedAddress } : {}) };
 }
