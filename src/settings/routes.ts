@@ -19,7 +19,7 @@ settingsRoutes.get('/maps-link', async (c) => {
   if (rateLimited(c.get('principal').staffId)) throw new ApiError(429, 'rate_limited', 'Too many imports')
   const raw = (c.req.query('u') ?? '').slice(0, 2000), lang = c.req.query('lang') === 'fr' ? 'fr' : 'en'
   let r
-  try { r = await importLink(raw, lang, c.env.GOOGLE_MAPS_SERVER_KEY) } catch { throw new ApiError(502, 'google', 'Google did not answer') }
+  try { r = await importLink(raw, lang) } catch { throw new ApiError(502, 'google', 'Google did not answer') }
   if (!r) throw new ApiError(422, 'link', 'Not a Google Maps link')
   return c.json(r)
 })
