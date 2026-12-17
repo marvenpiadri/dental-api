@@ -32,7 +32,7 @@ describe('auth', () => {
     const sc = r.headers.get('set-cookie')!
     expect(sc).toMatch(/^__Host-dl_session=/); expect(sc).toMatch(/HttpOnly/); expect(sc).toMatch(/Secure/); expect(sc).not.toMatch(/Domain=/)
     const j = await (await me(cookieOf(r))).json() as any
-    expect(j.role).toBe('reception'); expect(j.permissions).toContain('appointments.create'); expect(j.permissions).not.toContain('billing.void')
+    expect(j.role).toBe('reception'); expect(j.photoFileId).toBeNull(); expect(j.permissions).toContain('appointments.create'); expect(j.permissions).not.toContain('billing.void')
   })
   it('stores a hash, never the password, and only the hash of the session token', async () => {
     const [u] = await db.rows<{ h: string }>("SELECT password_hash h FROM staff WHERE email_norm = 'rec@x.test'")
