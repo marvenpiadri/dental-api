@@ -34,6 +34,6 @@ export function loadConfig(env: Bindings): Config {
   return {
     appOrigin, apiOrigin, corsOrigins,
     cookie: { name, domain, secure, sameSite },
-    session: { idleMs: minutes(env.SESSION_IDLE_MINUTES, 120), absoluteMs: minutes(env.SESSION_ABSOLUTE_MINUTES, 720) },
+    session: { idleMs: minutes(env.SESSION_IDLE_MINUTES, 43200), absoluteMs: minutes(env.SESSION_ABSOLUTE_MINUTES, 43200) },
   }
 }
